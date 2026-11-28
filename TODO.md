@@ -60,3 +60,5 @@
 1. rename connection matrix to incidence matrix
 2. move the border label away from fin image
 3. the filter of FinID display at FinID tab?
+
+error check: the finid with different aspect, 

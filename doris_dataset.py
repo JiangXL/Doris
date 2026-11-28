@@ -1670,7 +1670,8 @@ class Dataset:
         crop: 已裁好的 PIL 鳍图 (由大图查看器传入, 避免重复解码整张照片),
               传入时 box 坐标须已按图像尺寸钳制; None 时自行读原图裁剪。
         返回新增行的 index, 失败返回 None。新行的 FinID 初始为 "0" (未分类),
-        DolphinID 为空, TrackIDInShot 为空。
+        DolphinID 为空, TrackIDInShot 为空; FinID/DolphinID 列不存在时
+        (Cluster Fin 未跑) 不创建该列, 新行也不含这些字段。
         """
         if self.fin_df.empty or "PhotoName" not in self.fin_df.columns:
             return None
@@ -1689,10 +1690,6 @@ class Dataset:
             self.fin_df["Path"] = pd.NA
         if "identity" not in self.fin_df.columns:
             self.fin_df["identity"] = range(1, len(self.fin_df) + 1)
-        if "FinID" not in self.fin_df.columns:
-            self.fin_df["FinID"] = "0"
-        if "DolphinID" not in self.fin_df.columns:
-            self.fin_df["DolphinID"] = pd.NA
         if "TrackIDInShot" not in self.fin_df.columns:
             self.fin_df["TrackIDInShot"] = pd.NA
         if "BestInShot" not in self.fin_df.columns:

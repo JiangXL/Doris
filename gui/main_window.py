@@ -150,6 +150,8 @@ class MainWindow(QMainWindow):
         photo_labels = ds.photo_shot_labels()  # 原图路径 -> shot_id 叠加文字
         best_marks = ds.fin_best_marks()    # Fin ID 页 "每 shot 最佳" 筛选
         clear_marks = ds.fin_clear_marks()  # Fin ID / Dolphin 页 "Clear" 筛选
+        # 无鳍元数据 (未跑定位/裁剪) 时禁用查看器的框编辑和 Add Fin
+        edit_box = self._edit_box if not ds.fin_df.empty else None
         for title, fn, mover in [
             ("Continuous Shots", ds.shots, ds.move_shot),
             ("Fin Aspect", ds.aspects, ds.move_aspect),
@@ -181,7 +183,7 @@ class MainWindow(QMainWindow):
                 if title == "Continuous Shots" else None,
                 shot_info_provider=ds.shot_info
                 if title == "Continuous Shots" else None,
-                box_editor=self._edit_box
+                box_editor=edit_box
                 if title in fin_tabs or title == "Continuous Shots" else None,
                 photo_type_setter=ds.set_photo_type,
                 exclude=(ds.split_to_new_fin_id, ds.exclude_fin_id_pair)
@@ -319,7 +321,7 @@ class MainWindow(QMainWindow):
         #    仿 Continuous Shots 页在原图上画鳍框, 标注 FinID 和 DolphinID
         #    (须排在 Dolphin 页后, ds.dolphins() 已分配 DolphinID 列)
         tab_social = GroupedTab(mover=None, on_moved=self._refresh_tabs,
-                                box_editor=self._edit_box,
+                                box_editor=edit_box,
                                 labels=photo_labels)
         groups = ds.social()
         if groups:
@@ -347,7 +349,7 @@ class MainWindow(QMainWindow):
         lq_lay = QVBoxLayout(self._low_quality_tab)
         lq_lay.setContentsMargins(0, 0, 0, 0)
         self._low_quality_grid = ImageGrid()
-        self._low_quality_grid.set_box_editor(self._edit_box)
+        self._low_quality_grid.set_box_editor(edit_box)
         lq_lay.addWidget(self._low_quality_grid)
         idx = self.tabs.addTab(self._low_quality_tab, "Low Quality")
         self._tab_requires[idx] = "FIN_CLUSTERED"  # 需 Clustering 产出 FinID
@@ -600,12 +602,15 @@ class MainWindow(QMainWindow):
         """新增鳍后让用户选择 FinID。
         候选只含与新鳍同 aspect 的 FinID, 排除同原图 (同一张照片的多个鳍
         必然不同个体) 的 FinID; 同 shot (连拍) 的 FinID 最可能是同一海豚,
-        排在最前。显示 FinXXX(DphXXX)。Cancel/"0" 留未分类。"""
+        排在最前。显示 FinXXX(DphXXX)。Cancel/"0" 留未分类。
+        无 FinID 列或无任何有效 FinID (未跑 Cluster Fin) 时不弹框直接返回。"""
         df = self.ds.fin_df
         if "FinID" not in df.columns:
             return
         keys = df["FinID"].map(self.ds._fid_key)
         valid = keys.notna() & (keys != "0")
+        if not valid.any():  # 无有效 FinID (未跑 Cluster Fin): 不弹选择框
+            return
         if "Aspect" in df.columns:
             aspect = str(df.at[new_idx, "Aspect"])
             if aspect and aspect != "nan":
