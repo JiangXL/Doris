@@ -19,6 +19,7 @@ import os
 import re
 import sys
 from datetime import datetime
+import pyexiv2
 
 
 def _require_pyexiv2():
