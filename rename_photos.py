@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 rename_photos — 按 EXIF 时间排序后重命名原始 JPG
@@ -8,6 +7,9 @@ PhotoRenamer 从根目录的路径解析出位置、摄影师、相机、组号,
 4 位序号, 生成新文件名:
 
     {Index}_{YYYYMMDD}{Position}{GroupID}{Photographer}{Camera}{OriginalIndex}.JPG
+
+    input_exif_dict['Exif'][42016] = 
+        '%s,%s,%s,%s,%s,%s,%s'%(ID, Region, Date, Group,Aspect ,Score , Match)
 
 示例:
     ZRQ04753.JPG -> 0001_20260324JM02ZRA14753.JPG
