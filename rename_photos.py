@@ -143,6 +143,9 @@ class PhotoRenamer:
         for i, (old_path, new_path) in enumerate(self.mapping, 1):
             os.rename(old_path, new_path)
             moved.append((old_path, new_path))
+            # 更新 EXIF 数据
+            index = f"{i:04d}"
+            self._update_exif(new_path, index, self.position or "", self.group_id or "")
             if progress_callback:
                 progress_callback(i, total)
         # 映射中的 old_path 已失效, 重新扫描以便再次 rename
@@ -176,6 +179,18 @@ class PhotoRenamer:
         m = re.match(r"^(\d+)", base)
         if m and not self.group_id:
             self.group_id = m.group(1)
+
+    def _update_exif(self, path, index, position, group_id):
+        """更新 EXIF 数据"""
+        try:
+            with pyexiv2.Image(path) as img:
+                meta = img.read_exif()
+                date_str = self._read_datetime(path).strftime("%Y%m%d") if self._read_datetime(path) else self.date or ""
+                exif_value = f"{index},{position},{date_str},{group_id},,,"
+                meta['Exif.Image.ImageUniqueID'] = pyexiv2.ExifTag('Exif.Image.ImageUniqueID', exif_value)
+                img.modify_exif(meta)
+        except Exception as e:
+            print(f"Failed to update EXIF for {path}: {e}")
 
     @staticmethod
     def _read_datetime(path):
