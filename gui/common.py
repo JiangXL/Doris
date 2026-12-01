@@ -28,11 +28,12 @@ MIME_PATHS = "application/x-doris-paths"
 BOX_COLORS = {"DL": QColor(0, 200, 0), "DR": QColor(255, 140, 0),
               "MISC": QColor(220, 0, 0), "ND": QColor(128, 128, 128)}
 
-def _paint_boxes(p, target, boxes, orig_w, orig_h):
+def _paint_boxes(p, target, boxes, orig_w, orig_h, brief=False):
     """把鳍框画进 painter 上的 target 矩形 (target 对应 orig_w x orig_h 的图像区域)。
     boxes: [(x0, y0, x1, y1, cls[, extra]), ...] 图像像素坐标;
     extra (如 FinID) 非空时追加在类别文字后。
-    cls 以 '_' 开头时只用它取框颜色, 不叠加类别文字 (社会结构页用)。"""
+    cls 以 '_' 开头时只用它取框颜色, 不叠加类别文字 (社会结构页用)。
+    brief=True (缩略图) 时省略 extra 里的 p=/c= 数值, 只留 FinID/DolphinID。"""
     tx, ty = target.x(), target.y()
     sx = target.width() / orig_w
     sy = target.height() / orig_h
@@ -55,48 +56,79 @@ def _paint_boxes(p, target, boxes, orig_w, orig_h):
         p.drawRect(rect)
         text = "" if hide_cls else cls
         if len(box) > 5 and box[5]:
-            text = "%s %s" % (text, box[5]) if text else box[5]
+            extra = str(box[5])
+            if brief:  # 缩略图: 省略 p=/c= 数值
+                extra = " ".join(t for t in extra.split()
+                                 if not t.startswith(("p=", "c=")))
+            if extra:
+                text = "%s %s" % (text, extra) if text else extra
         if not text:
             continue
         fm = p.fontMetrics()
         tw = fm.horizontalAdvance(text)
         th = fm.height()
-        # 候选位置 (文字包围盒 top-left): 只放框外, 框上方 -> 框下方
-        candidates = [
-            (rect.left() + 2, rect.top() - 2 - th),
-            (rect.left() + 2, rect.bottom() + 2),
-        ]
+        # 候选位置 (文字包围盒 top-left): 只放框外, 左对齐优先 (框上方 -> 框下方),
+        # 左对齐全部失败再试右对齐
+        above = rect.top() - 2 - th
+        below = rect.bottom() + 2
+        xs = (rect.left() + 2, rect.right() - 2 - tw)  # 左对齐 -> 右对齐
         label_rect = None
         left_lim = int(tx) + 2
         right_lim = int(tx + target.width()) - 2
         top_lim = int(ty)
         bot_lim = int(ty + target.height())
-        for cx, cy in candidates:
-            if cx + tw > right_lim:  # 右侧越界则左移
-                cx = max(left_lim, right_lim - tw)
-            r = QRect(cx, cy, tw, th)
-            if r.top() < top_lim or r.bottom() > bot_lim:
-                continue  # 上下越界的位置不可用
-            if any(r.intersects(b) for b in box_rects):
-                continue  # 不压任何鳍框
-            if any(r.intersects(o) for o in placed):
-                continue  # 与已有标注重叠
-            label_rect = r
-            break
+        for cx0 in xs:
+            cx = min(max(left_lim, cx0), max(left_lim, right_lim - tw))
+            for cy in (above, below):
+                r = QRect(cx, cy, tw, th)
+                if r.top() < top_lim or r.bottom() > bot_lim:
+                    continue  # 上下越界的位置不可用
+                if any(r.intersects(b) for b in box_rects):
+                    continue  # 不压任何鳍框
+                if any(r.intersects(o) for o in placed):
+                    continue  # 与已有标注重叠
+                label_rect = r
+                break
+            if label_rect is not None:
+                break
         if label_rect is None:
             # 全部冲突时退回框上/下方, 钳制到图像内且仍不压鳍框
-            for cy in (rect.top() - 2 - th, rect.bottom() + 2):
-                cx = min(max(left_lim, rect.left() + 2),
-                         max(left_lim, right_lim - tw))
-                cy = min(max(top_lim, cy), max(top_lim, bot_lim - th))
-                r = QRect(cx, cy, tw, th)
-                if (not any(r.intersects(b) for b in box_rects)
-                        and not any(r.intersects(o) for o in placed)):
-                    label_rect = r
+            for cx0 in xs:
+                cx = min(max(left_lim, cx0), max(left_lim, right_lim - tw))
+                for cy0 in (above, below):
+                    cy = min(max(top_lim, cy0), max(top_lim, bot_lim - th))
+                    r = QRect(cx, cy, tw, th)
+                    if (not any(r.intersects(b) for b in box_rects)
+                            and not any(r.intersects(o) for o in placed)):
+                        label_rect = r
+                        break
+                if label_rect is not None:
                     break
-            if label_rect is None:  # 鳍框占满全图等极端情况, 放弃该标注
-                continue
+        if label_rect is None:
+            # 框外无空位: 允许压鳍框 (框上方 -> 框下方 -> 自己框内顶部),
+            # 仍避开已放置的标注
+            for cx0 in xs:
+                cx = min(max(left_lim, cx0), max(left_lim, right_lim - tw))
+                for cy0 in (above, below, rect.top() + 2):
+                    cy = min(max(top_lim, cy0), max(top_lim, bot_lim - th))
+                    r = QRect(cx, cy, tw, th)
+                    if not any(r.intersects(o) for o in placed):
+                        label_rect = r
+                        break
+                if label_rect is not None:
+                    break
+        forced = False
+        if label_rect is None:
+            # 极端情况 (鳍框占满全图等): 压框压标注也画, 放自己框左上角,
+            # 加半透明底色保证可读 —— 所有鳍框标注都必须显示
+            cx = min(max(left_lim, rect.left() + 2),
+                     max(left_lim, right_lim - tw))
+            cy = min(max(top_lim, rect.top() + 2), max(top_lim, bot_lim - th))
+            label_rect = QRect(cx, cy, tw, th)
+            forced = True
         placed.append(label_rect)
+        if forced:
+            p.fillRect(label_rect, QColor(0, 0, 0, 140))
         p.drawText(label_rect.left(),
                    label_rect.top() + fm.ascent(), text)
 
@@ -358,7 +390,7 @@ class ThumbOverlayDelegate(QStyledItemDelegate):
             target.moveCenter(QRectF(icon_rect).center())
             boxes = getattr(grid, "_boxes", {}).get(data)
             if boxes:
-                _paint_boxes(painter, target, boxes, ow, oh)
+                _paint_boxes(painter, target, boxes, ow, oh, brief=True)
             labels = getattr(grid, "_labels", {})
             label = labels.get(data) or labels.get(os.path.basename(data))
             if label:

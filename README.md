@@ -1,5 +1,5 @@
 # Doris
-Dolphin ReIdentify Scripts
+Dolphin ReIdentify Scripts for [iDolphin Project](https://www.idolphin.org.cn/)
 
 
 ## Algorithm 

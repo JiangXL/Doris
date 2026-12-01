@@ -39,9 +39,7 @@
 [x] 根据 NN 排序 DphID
 [] OpenVINO for intel?
 
-[] FinID/DolphinID relationship check
 [] Reread orignal fin image instead of thumb image in dolphin overview
-[] 同一 full-view 窗口样式: 右键菜单、信息条
 [] 设计 doris_dataset 的成员变量, 构造 fin/dph
 [] configure file
 [] 后台计算过程？
@@ -62,3 +60,7 @@
 3. the filter of FinID display at FinID tab?
 
 error check: the finid with different aspect, 
+[] FinID/DolphinID relationship check
+[] the dolphin count doesn't update on match and review mode, as well as the FinID/Dph in full-viewer
+[] directly assign finid in fullviewer
+

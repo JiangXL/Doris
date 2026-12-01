@@ -29,7 +29,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Doris v%s — %s" % (DORIS_VERSION, root) if root
                             else "Doris v%s" % DORIS_VERSION)
         self.setWindowIcon(QIcon(resource_path('Delphinus_IAU_icon.png')))
-        self.resize(1280, 800)
+        self.resize(1280, 1024)
 
         self._dashboard = None  # Dashboard 页常驻: 重载数据页时保留终端输出
         self._group_tabs = []   # 未 load 前为空, 供 _on_tab_changed 安全遍历
@@ -132,6 +132,8 @@ class MainWindow(QMainWindow):
             # Analyse Fin -> Aspect/Clearness; Clustering -> FinID/DolphinID
             "FIN_ANALYSED": lambda: self._fin_has_columns("Aspect", "Clearness"),
             "FIN_CLUSTERED": lambda: self._fin_has_columns("FinID"),
+            # Fin ID 页: 有 FinID 列且至少一个有效 FinID (Clustering 已产出分组)
+            "FIN_VALID_FINID": lambda: self._fin_has_valid_fin_id(),
             "FIN_DOLPHIN": lambda: self._fin_has_columns("DolphinID"),
         }
         self._clear_data_tabs()
@@ -147,6 +149,7 @@ class MainWindow(QMainWindow):
         fin_tabs = {"Fin Aspect", "Fin Quality", "Fin ID"}  # 鳍图页: 中键查看原图, 叠加 shot_id
         alt_tabs = {"Fin Aspect", "Fin Quality"}            # 支持 Alt+N 移入第 N 组
         shot_labels = ds.fin_shot_labels()  # 鳍图路径 -> shot_id 叠加文字
+        aspect_labels = ds.fin_shot_labels("Aspect_Conf")  # Fin Aspect 页: conf 用分类置信度
         photo_labels = ds.photo_shot_labels()  # 原图路径 -> shot_id 叠加文字
         best_marks = ds.fin_best_marks()    # Fin ID 页 "每 shot 最佳" 筛选
         clear_marks = ds.fin_clear_marks()  # Fin ID / Dolphin 页 "Clear" 筛选
@@ -164,7 +167,9 @@ class MainWindow(QMainWindow):
                 full_boxes=shot_boxes if title in fin_tabs else None,
                 labels=(photo_labels if title in ("Continuous Shots",
                                                   "Social Structure")
-                        else (shot_labels if title in fin_tabs else None)),
+                        else (aspect_labels if title == "Fin Aspect"
+                              else (shot_labels if title in fin_tabs
+                                    else None))),
                 orig_labels=photo_labels if (title in fin_tabs
                                              or title == "Continuous Shots")
                 else None,
@@ -215,14 +220,15 @@ class MainWindow(QMainWindow):
                 QListWidgetItem("(no data)", tab.group_list)
             idx = self.tabs.addTab(tab, title)
             self._group_tabs.append((title, tab, fn))
-            # Continuous Shots 依赖原图元数据; Fin Aspect/Fin Quality/Fin ID 还需
-            # "4. Analyse Fin" 完成 (FIN_METAINFO 有 Aspect/Clearness 列)
+            # Continuous Shots 依赖原图元数据; Fin Aspect/Fin Quality 还需
+            # "4. Analyse Fin" 完成 (FIN_METAINFO 有 Aspect/Clearness 列);
+            # Fin ID 还需 "Cluster Fin" 产出至少一个有效 FinID
             if title == "Continuous Shots":
                 self._tab_requires[idx] = "PHOTO_METAINFO.csv"
-            elif title in ("Fin Aspect", "Fin Quality", "Fin ID"):
+            elif title in ("Fin Aspect", "Fin Quality"):
                 self._tab_requires[idx] = "FIN_ANALYSED"
             elif title == "Fin ID":
-                self._tab_requires[idx] = "FIN_CLUSTERED" 
+                self._tab_requires[idx] = "FIN_VALID_FINID"
             else:
                 self._tab_requires[idx] = "FIN_METAINFO.csv"
 
@@ -273,10 +279,10 @@ class MainWindow(QMainWindow):
         top.addStretch(1)
         self._dolphin_stack = QStackedWidget()
         viewers = dict(fin_lister=ds.dolphin_fins,
-                       fin_labels=ds.dolphin_fin_labels(),
+                       fin_labels=ds.dolphin_fin_labels,
                        orig_resolver=ds.orig_of_fin,
-                       photo_boxes=shot_boxes,
-                       photo_labels=photo_labels)
+                       photo_boxes=ds.fin_boxes,
+                       photo_labels=ds.photo_shot_labels)
         self._dolphin_tab = DolphinTab(**viewers)
         self._dolphin_tab.dr_swapped.connect(self._swap_dolphin_dr)
         self._dolphin_tab.dr_dropped_on_empty.connect(
@@ -379,6 +385,19 @@ class MainWindow(QMainWindow):
         except Exception:
             return False
         return all(c in header for c in cols)
+
+    def _fin_has_valid_fin_id(self):
+        """FIN_METAINFO.csv 存在 FinID 列且至少一个有效 FinID (非 "0"/空),
+        即 Cluster Fin 已产出个体分组; 全 "0" 或缺列视为未聚类。"""
+        csv = os.path.join(self.root, "METAINFO", "FIN_METAINFO.csv")
+        if not os.path.isfile(csv):
+            return False
+        try:
+            col = pd.read_csv(csv, usecols=["FinID"])["FinID"]
+        except Exception:
+            return False
+        keys = col.map(Dataset._fid_key)
+        return bool((keys != "0").any())
 
 
     def _set_dolphin_mode(self, mode):
@@ -585,12 +604,18 @@ class MainWindow(QMainWindow):
                 self.ds.assign_track_ids_by_iou(shot_id)
             full = self.ds.fin_df.at[new_idx, "fullpath"]
             # 相似度/特征矩阵用占位值扩展 (零特征 => 与其余鳍相似度 0, 自身 1);
-            # Cluster Fin 未跑过 (矩阵文件不存在) 时跳过
+            # Analyse Fin 未跑过 (特征文件不存在) 时跳过
             feat_file = os.path.join(self.ds.meta_dir, "FIN_DEEPFEATURES.npy")
             if os.path.isfile(feat_file):
                 import numpy as np
                 d = np.load(feat_file).shape[1]
-                self.ds._expand_similarity_for_new_fin(np.zeros((1, d)))
+                ok = self.ds._expand_similarity_for_new_fin(np.zeros((1, d)))
+                if ok is False:
+                    QMessageBox.warning(
+                        self, "Add Fin",
+                        "The feature/similarity matrices are out of sync with "
+                        "FIN_METAINFO.csv.\nPlease re-run \"4. Analyse Fin\" "
+                        "to rebuild them.")
             # 新鳍先显示 (延迟一帧重建), 再让用户指定 FinID
             QTimer.singleShot(0, self._refresh_tabs)
             self._prompt_new_fin_id(new_idx, full)
@@ -683,10 +708,12 @@ class MainWindow(QMainWindow):
             if title == "Social Structure" else None
         shot_boxes = ds.fin_boxes()
         shot_labels = ds.fin_shot_labels()
+        aspect_labels = ds.fin_shot_labels("Aspect_Conf")
         photo_labels = ds.photo_shot_labels()
         tab._labels = photo_labels if title in ("Continuous Shots",
                                                 "Social Structure") \
-            else (shot_labels if title in fin_tabs else {})
+            else (aspect_labels if title == "Fin Aspect"
+                  else (shot_labels if title in fin_tabs else {}))
         tab._full_boxes = shot_boxes if title in fin_tabs else {}
         if title == "Continuous Shots":
             boxes = shot_boxes

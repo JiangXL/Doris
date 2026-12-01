@@ -76,10 +76,10 @@ class DolphinTab(QListWidget):
         super().__init__(parent)
         cell = FIN_CELL_H
         self._fin_lister = fin_lister     # (DolphinID, DL/DR) -> [fin 路径]
-        self._fin_labels = fin_labels or {}   # fin 路径 -> 标注
+        self._fin_labels = fin_labels     # () -> {fin 路径 -> 标注}, 开查看器时现取
         self._orig_resolver = orig_resolver   # fin 路径 -> 原图路径
-        self._photo_boxes = photo_boxes or {} # 原图路径 -> 鳍框
-        self._photo_labels = photo_labels or {}  # 原图路径 -> 标注
+        self._photo_boxes = photo_boxes   # () -> {原图路径 -> 鳍框}
+        self._photo_labels = photo_labels # () -> {原图路径 -> 标注}
         self.setViewMode(QListWidget.ViewMode.IconMode)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setIconSize(QSize(THUMB_SIZE, cell * 2))  # 上下两格
@@ -178,13 +178,13 @@ class DolphinTab(QListWidget):
     def _open_fin_side(self, name, cls, path):
         """双击鳍格: 鳍裁剪图查看器 (该海豚该侧全部鳍 + 标签)。"""
         paths = _side_browse_set(self._fin_lister, name, cls, path)
-        _show_fin_viewer(self, paths, path, self._fin_labels)
+        _show_fin_viewer(self, paths, path, self._fin_labels())
 
     def _open_orig_side(self, name, cls, path):
         """中键鳍格: 原图查看器 (鳍框/标签叠加)。"""
         fins = _side_browse_set(self._fin_lister, name, cls, path)
         _show_orig_viewer(self, fins, path, self._orig_resolver,
-                          self._photo_boxes, self._photo_labels)
+                          self._photo_boxes(), self._photo_labels())
 
     def mousePressEvent(self, event):
         self._press_top = False
@@ -705,10 +705,10 @@ class MatchPanel(QWidget):
         # (fid, cls) -> (fids, paths, labels), 由 MainWindow 注入
         self._candidates_of = candidate_provider
         self._fin_lister = fin_lister     # (DolphinID, DL/DR) -> [fin 路径]
-        self._fin_labels = fin_labels or {}   # fin 路径 -> 标注
+        self._fin_labels = fin_labels     # () -> {fin 路径 -> 标注}, 开查看器时现取
         self._orig_resolver = orig_resolver   # fin 路径 -> 原图路径
-        self._photo_boxes = photo_boxes or {} # 原图路径 -> 鳍框
-        self._photo_labels = photo_labels or {}  # 原图路径 -> 标注
+        self._photo_boxes = photo_boxes   # () -> {原图路径 -> 鳍框}
+        self._photo_labels = photo_labels # () -> {原图路径 -> 标注}
         self._dolphins = []
         self._name = None      # 当前选中的海豚名
         self._cand_cls = None  # 候选鳍对应的侧 (当前海豚缺失的那侧)
@@ -806,7 +806,7 @@ class MatchPanel(QWidget):
         """中键候选: 原图查看器 (鳍框/标签叠加)。"""
         fins = [p for p in self.cand_list.candidate_paths() if p]
         _show_orig_viewer(self, fins, path, self._orig_resolver,
-                          self._photo_boxes, self._photo_labels)
+                          self._photo_boxes(), self._photo_labels())
 
     def _open_side_viewer(self, cls, path, orig):
         if self._name is None or not path:
@@ -814,9 +814,9 @@ class MatchPanel(QWidget):
         fins = _side_browse_set(self._fin_lister, self._name, cls, path)
         if orig:
             _show_orig_viewer(self, fins, path, self._orig_resolver,
-                              self._photo_boxes, self._photo_labels)
+                              self._photo_boxes(), self._photo_labels())
         else:
-            _show_fin_viewer(self, fins, path, self._fin_labels)
+            _show_fin_viewer(self, fins, path, self._fin_labels())
 
     def resizeEvent(self, event):
         """候选鳍图与中间列鳍格等大。"""

@@ -6,7 +6,7 @@ doris_dataset — Doris 的数据层 (pandas / numpy)
 计算各类分组 (全图 / 连拍 / 部位 / 模糊 / 个体 / 社会结构 / FinID 总览 / 海豚配对),
 并在拖拽改组时把改动写回 CSV (自动备份) 或 FIN_SIMILARITY.npy。
 
-纯数据层, 不含任何 PyQt5 / GUI 依赖, 供 DorisGUI.py 使用。
+纯数据层, 不含任何 PyQt 依赖, 供 DorisGUI.py 使用。
 """
 
 import os
@@ -21,35 +21,8 @@ import numpy as np
 
 ASPECT_LABELS = {"DL": "LEFT", "DR": "RIGHT", "MISC": "MISC", "ND":"Not Dolphin"}
 
-
-import pandas as pd
-
-import pandas as pd
-
-ASPECT_LABELS = {"DL": "LEFT", "DR": "RIGHT", "MISC": "MISC", "ND": "Not Dolphin"}
-
 class Dataset:
     """从 root 目录加载全部元数据。"""
-
-    def __init__(self, root):
-        self.root = root
-        self.meta_dir = os.path.join(self.root, "METAINFO")
-        self.photo_df = self._load_meta("PHOTO_METAINFO.csv")
-        self.fin_df = self._load_meta("FIN_METAINFO.csv")
-        self._cache = {}
-        self.similarity_matrix = None
-        self.connection_matrix = None
-        self._mismatch_pairs = set()
-
-    def __init__(self, root):
-        self.root = root
-        self.meta_dir = os.path.join(self.root, "METAINFO")
-        self.photo_df = self._load_meta("PHOTO_METAINFO.csv")
-        self.fin_df = self._load_meta("FIN_METAINFO.csv")
-        self._cache = {}
-        self.similarity_matrix = None
-        self.connection_matrix = None
-        self._mismatch_pairs = set()
 
     def __init__(self, root):
         self.root = root
