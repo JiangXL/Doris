@@ -146,9 +146,10 @@ class Dataset:
 
     def fin_boxes(self, dolphin_id=False):
         """全图绝对路径 -> [(x0, y0, x1, y1, cls, extra, identity), ...] (stored 像素坐标)
-        extra 为叠加文字 (FinID 'F3' 和/或 Clearness '0.87'), 都没有时为 None。
+        extra 为叠加文字 (FinID 'Fin001' / DolphinID 'Dph001' / p=CropConf /
+        c=Clearness, 空格拼接), 都没有时为 None。
         identity 为 FIN_METAINFO 行的唯一编号 (框编辑时直接定位行, 无则为 None)。
-        dolphin_id=True 时追加 DolphinID ('Dph001', 仅 DL/DR 鳍有),
+        dolphin_id=True 时只标注 DolphinID ('Dph001', 仅 DL/DR 鳍有),
         且不再标注 p=/c= 和部位文字 (cls 加 '_' 前缀, 只保留框颜色)。"""
         key = ("fin_boxes", dolphin_id)
         if key in self._cache:
@@ -165,14 +166,15 @@ class Dataset:
         has_asp = "Aspect" in self.fin_df.columns
         has_cle = "Clearness" in self.fin_df.columns
         has_conf = "CropConf" in self.fin_df.columns
-        has_dph = dolphin_id and "DolphinID" in self.fin_df.columns
+        has_dph_col = "DolphinID" in self.fin_df.columns
+        has_dph = dolphin_id and has_dph_col
         has_ident = "identity" in self.fin_df.columns
 
         # itertuples 单次遍历代替 groupby + Series zip (数千行时快约一个数量级)
         use = ["PhotoName", "XMin", "YMin", "XMax", "YMax"]
         for c, ok in (("FinID", has_fid), ("Aspect", has_asp),
                       ("Clearness", has_cle), ("CropConf", has_conf),
-                      ("DolphinID", has_dph), ("identity", has_ident)):
+                      ("DolphinID", has_dph_col), ("identity", has_ident)):
             if ok:
                 use.append(c)
         for t in self.fin_df[use].itertuples(index=False):
@@ -192,12 +194,15 @@ class Dataset:
                 fid = t.FinID if has_fid else None
                 if fid is not None and not pd.isna(fid):
                     parts.append(str(fid))
-                conf = t.CropConf if has_conf else None
-                if conf is not None and not pd.isna(conf):
-                    parts.append("p=%.2f" % float(conf))
-                cle = t.Clearness if has_cle else None
-                if cle is not None and not pd.isna(cle):
-                    parts.append("c=%.2f" % float(cle))
+                dph = t.DolphinID if has_dph_col else None
+                if dph is not None and not pd.isna(dph):
+                    parts.append(str(dph))
+                #conf = t.CropConf if has_conf else None
+                #if conf is not None and not pd.isna(conf):
+                #    parts.append("p=%.2f" % float(conf))
+                #cle = t.Clearness if has_cle else None
+                #if cle is not None and not pd.isna(cle):
+                #    parts.append("c=%.2f" % float(cle))
                 extra_s = " ".join(parts) or None
             ident = t.identity if has_ident else None
             boxes.setdefault(p, []).append(
@@ -208,10 +213,12 @@ class Dataset:
         self._cache[key] = boxes
         return boxes
 
-    def fin_shot_labels(self):
-        """鳍图 -> 'shot_<id> clr=<Clearness> conf=<CropConf>' 叠加标签。
+    def fin_shot_labels(self, conf_col="CropConf"):
+        """鳍图 -> 'shot_<id> clr=<Clearness> conf=<conf_col>' 叠加标签。
+        conf 值取 conf_col 列, 不存在时回退 CropConf, 都没有则不标 conf
+        (Fin Aspect 页传 "Aspect_Conf", 用部位分类置信度)。
         同时按绝对路径和文件名两种键收录, 以覆盖 FIN/FinIDxxx 里的副本。"""
-        key = "fin_shot_labels"
+        key = ("fin_shot_labels", conf_col)
         if key in self._cache:
             return self._cache[key]
         labels = {}
@@ -219,9 +226,10 @@ class Dataset:
             self._cache[key] = labels
             return labels
         has_cle = "Clearness" in self.fin_df.columns
-        has_conf = "CropConf" in self.fin_df.columns
+        use_conf = conf_col if conf_col in self.fin_df.columns else "CropConf"
+        has_conf = use_conf in self.fin_df.columns
         cles = self.fin_df["Clearness"] if has_cle else [float("nan")] * len(self.fin_df)
-        confs = self.fin_df["CropConf"] if has_conf else [float("nan")] * len(self.fin_df)
+        confs = self.fin_df[use_conf] if has_conf else [float("nan")] * len(self.fin_df)
         for p, sid, cle, conf in zip(self.fin_df["fullpath"],
                                      self.fin_df["ShotID"], cles, confs):
             if pd.isna(sid):
@@ -1878,28 +1886,65 @@ class Dataset:
 
         调用前必须保证 FIN_METAINFO.csv 已经包含新行 (最后一行),
         FIN_DEEPFEATURES.npy 尚未扩展。加锁防止与编辑重算并发写文件。
+        返回 False 表示磁盘矩阵与 FIN_METAINFO 行数已失步, 未做任何扩展
+        (调用方应提示用户重跑 Analyse Fin); 其余情况返回 True。
         """
         if not hasattr(self, "_feat_lock"):
             self._feat_lock = threading.Lock()
         with self._feat_lock:
-            self._expand_similarity_for_new_fin_impl(new_feature)
+            return self._expand_similarity_for_new_fin_impl(new_feature)
+
+    def _reset_matrices(self):
+        """丢弃惰性加载的矩阵, 下次 _ensure_matrices 重新从磁盘加载。"""
+        self._mat_loaded = False
+        self.similarity_matrix = None
+        self.connection_matrix = None
+        self._invalidate_cache()
 
     def _expand_similarity_for_new_fin_impl(self, new_feature):
         if new_feature is None:
-            return
+            return True
         feat_file = os.path.join(self.meta_dir, "FIN_DEEPFEATURES.npy")
         sim_file = os.path.join(self.meta_dir, "FIN_SIMILARITY.npy")
         conn_file = os.path.join(self.meta_dir, "FIN_CONNECTION.npy")
-        if not os.path.isfile(feat_file) or not os.path.isfile(sim_file):
-            return
-        if self._ensure_matrices() is None or self.similarity_matrix is None:
-            return
+        if not os.path.isfile(feat_file):
+            return True
 
         old_features = np.load(feat_file)
-        old_sim = self.similarity_matrix
-        old_conn = self.connection_matrix
         N = len(old_features)
         f_new = np.asarray(new_feature).reshape(1, -1)
+
+        # 直接从磁盘读旧矩阵: fin_df 已含新行 (N+1), _ensure_matrices 的
+        # 行数校验 (shape == len(fin_df)) 必然失败, 不能走它
+        old_sim = old_conn = None
+        for path in (sim_file, conn_file):
+            if not os.path.isfile(path):
+                continue
+            m = np.load(path)
+            if m.shape != (N, N):
+                # 矩阵与特征/元数据已失步: 拒绝追加, 由调用方提示重跑 Analyse Fin
+                return False
+            if path is sim_file:
+                old_sim = m
+            else:
+                old_conn = m
+        if old_conn is None:
+            old_conn = old_sim  # 无 CONNECTION 时以 SIMILARITY 为基线
+
+        # 追加零特征行 (Cluster Fin 未跑过时也要保持特征与 FIN_METAINFO 1:1)
+        new_features = np.vstack([old_features, f_new])
+        np.save(feat_file, new_features)
+        csv_path = os.path.join(self.meta_dir, "FIN_DEEPFEATURES.csv")
+        new_row = self.fin_df.iloc[[-1]][["PhotoName", "Path"]]
+        if os.path.isfile(csv_path):
+            new_row.to_csv(csv_path, mode="a", header=False, index=False)
+        else:
+            new_row.to_csv(csv_path, index=False)
+
+        if old_sim is None:
+            # Cluster Fin 未跑过: 相似度矩阵由它现算, 这里只同步特征
+            self._reset_matrices()
+            return True
 
         # 计算新鳍与所有旧鳍的余弦相似度
         norms_old = np.linalg.norm(old_features, axis=1, keepdims=True)
@@ -1911,13 +1956,12 @@ class Dataset:
 
         M = N + 1
         new_sim = np.eye(M, dtype=float)
-        if old_sim.shape == (N, N):
-            new_sim[:N, :N] = old_sim
+        new_sim[:N, :N] = old_sim
         new_sim[N, :N] = cross
         new_sim[:N, N] = cross
 
         new_conn = np.eye(M, dtype=float)
-        if old_conn.shape == (N, N):
+        if old_conn is not None:
             new_conn[:N, :N] = old_conn
         new_conn[N, :N] = cross
         new_conn[:N, N] = cross
@@ -1945,31 +1989,10 @@ class Dataset:
                     new_conn[N, idx] = 1.0
                     new_conn[idx, N] = 1.0
 
-        # 备份并保存
-        #bdir = os.path.join(self.meta_dir, "backup")
-        #os.makedirs(bdir, exist_ok=True)
-        #for fp in (sim_file, conn_file, feat_file):
-        #    if os.path.isfile(fp):
-        #        shutil.copy2(fp, os.path.join(
-        #            bdir, os.path.basename(fp) + "." +
-        #            datetime.now().strftime("%Y%m%d-%H%M%S") + ".bak"))
-
-        new_features = np.vstack([old_features, f_new])
-        np.save(feat_file, new_features)
         np.save(sim_file, new_sim)
         np.save(conn_file, new_conn)
-
-        # 更新 FIN_DEEPFEATURES.csv
-        csv_path = os.path.join(self.meta_dir, "FIN_DEEPFEATURES.csv")
-        new_row = self.fin_df.iloc[[-1]][["PhotoName", "Path"]]
-        if os.path.isfile(csv_path):
-            new_row.to_csv(csv_path, mode="a", header=False, index=False)
-        else:
-            new_row.to_csv(csv_path, index=False)
-
-        self.similarity_matrix = new_sim
-        self.connection_matrix = new_conn
-        self._invalidate_cache()
+        self._reset_matrices()
+        return True
 
     # ------------------------------------------------------------------
     # 拖拽改组: 只更新 dataframe 并写回 CSV, 不移动/重命名任何文件
