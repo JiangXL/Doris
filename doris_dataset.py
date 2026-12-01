@@ -22,8 +22,34 @@ import numpy as np
 ASPECT_LABELS = {"DL": "LEFT", "DR": "RIGHT", "MISC": "MISC", "ND":"Not Dolphin"}
 
 
+import pandas as pd
+
+import pandas as pd
+
+ASPECT_LABELS = {"DL": "LEFT", "DR": "RIGHT", "MISC": "MISC", "ND": "Not Dolphin"}
+
 class Dataset:
     """从 root 目录加载全部元数据。"""
+
+    def __init__(self, root):
+        self.root = root
+        self.meta_dir = os.path.join(self.root, "METAINFO")
+        self.photo_df = self._load_meta("PHOTO_METAINFO.csv")
+        self.fin_df = self._load_meta("FIN_METAINFO.csv")
+        self._cache = {}
+        self.similarity_matrix = None
+        self.connection_matrix = None
+        self._mismatch_pairs = set()
+
+    def __init__(self, root):
+        self.root = root
+        self.meta_dir = os.path.join(self.root, "METAINFO")
+        self.photo_df = self._load_meta("PHOTO_METAINFO.csv")
+        self.fin_df = self._load_meta("FIN_METAINFO.csv")
+        self._cache = {}
+        self.similarity_matrix = None
+        self.connection_matrix = None
+        self._mismatch_pairs = set()
 
     def __init__(self, root):
         self.root = root
