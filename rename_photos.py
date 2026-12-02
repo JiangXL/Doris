@@ -6,7 +6,7 @@ PhotoRenamer 从根目录的路径解析出位置、摄影师、相机、组号,
 从 EXIF 读取拍摄日期, 然后按拍摄时间顺序给每张 JPG 分配一个
 4 位序号, 生成新文件名:
 
-    {Index}_{YYYYMMDD}{Position}{GroupID}{Photographer}{Camera}{OriginalIndex}.JPG
+    {Index}_{YYYYMMDD}{region}{GroupID}{Photographer}{Camera}{OriginalIndex}.JPG
 
     input_exif_dict['Exif'][42016] = 
         '%s,%s,%s,%s,%s,%s,%s'%(ID, Region, Date, Group,Aspect ,Score , Match)
@@ -40,15 +40,15 @@ class PhotoRenamer:
         renamer.rename()                     # 实际执行重命名
 
     元数据优先从路径自动解析 (如 .../20260324-A1-ZR-JM-SC-ZLF/PHOTO/02[F]_GM);
-    解析失败或需覆盖时, 可通过构造参数传入 date/position/group_id/
+    解析失败或需覆盖时, 可通过构造参数传入 date/region/group_id/
     photographer/camera。
     """
 
-    def __init__(self, root_dir, date=None, position=None, group_id=None,
+    def __init__(self, root_dir, date=None, region=None, group_id=None,
                  photographer=None, camera=None):
         self.root_dir = os.path.abspath(root_dir)
         self.date = date
-        self.position = position
+        self.region = region
         self.group_id = group_id
         self.photographer = photographer
         self.camera = camera
@@ -106,7 +106,7 @@ class PhotoRenamer:
                 self.records, start_index):
             date_str = dt.strftime("%Y%m%d") if dt else self.date or ""
             new_name = "%04d_%s%s%s%s%s%s.JPG" % (
-                i, date_str, self.position or "",
+                i, date_str, self.region or "",
                 self.group_id or "", self.photographer or "",
                 self.camera or "", idx or "")
             new_path = os.path.join(self.root_dir, new_name)
@@ -146,7 +146,7 @@ class PhotoRenamer:
             moved.append((old_path, new_path))
             # 更新 EXIF 数据
             index = f"{i:04d}"
-            self._update_exif(new_path, index, self.position or "", self.group_id or "")
+            self._update_exif(new_path, index, self.region or "", self.group_id or "")
             if progress_callback:
                 progress_callback(i, total)
         # 映射中的 old_path 已失效, 重新扫描以便再次 rename
@@ -172,8 +172,8 @@ class PhotoRenamer:
                 self.camera = tokens[0]
             if not self.photographer and len(tokens) > 1:
                 self.photographer = tokens[1]
-            if not self.position and len(tokens) > 2:
-                self.position = tokens[2]
+            if not self.region and len(tokens) > 2:
+                self.region = tokens[2]
             break
         # 组号取根目录名开头的数字 (如 02[F]_GM -> 02)
         base = os.path.basename(self.root_dir)
@@ -181,15 +181,13 @@ class PhotoRenamer:
         if m and not self.group_id:
             self.group_id = m.group(1)
 
-    def _update_exif(self, path, index, position, group_id):
+    def _update_exif(self, path, index, region, group_id):
         """更新 EXIF 数据"""
         try:
             with pyexiv2.Image(path) as img:
-                meta = img.read_exif()
                 date_str = self._read_datetime(path).strftime("%Y%m%d") if self._read_datetime(path) else self.date or ""
-                exif_value = f"{index},{position},{date_str},{group_id},,,"
-                meta['Exif.Image.ImageUniqueID'] = pyexiv2.ExifTag('Exif.Image.ImageUniqueID', exif_value)
-                img.modify_exif(meta)
+                uuid_str = f"{index},{region},{date_str},{group_id},-,-,-"
+                img.modify_exif( {'Exif.Photo.ImageUniqueID': uuid_str})
         except Exception as e:
             print(f"Failed to update EXIF for {path}: {e}")
 
@@ -248,7 +246,7 @@ def collect_initial_metadata(root_dir):
     renamer._parse_path()
     return {
         "date": renamer.date or "",
-        "position": renamer.position or "",
+        "region": renamer.region or "",
         "group_id": renamer.group_id or "",
         "photographer": renamer.photographer or "",
         "camera": renamer.camera or "",
@@ -284,7 +282,7 @@ class PhotoRenamerGUI:
         }
         self.field_names = [
             ("date", "Date (YYYYMMDD)"),
-            ("position", "Position"),
+            ("region", "Region"),
             ("group_id", "Group ID"),
             ("photographer", "Photographer"),
             ("camera", "Camera"),
