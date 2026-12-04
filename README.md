@@ -56,3 +56,4 @@ There following planes:
 The GPUs(Maxwell/Pascal/Volta frameworks) without support by CUDA 13 don't accelate inference,
 
 
+本程序无担保。

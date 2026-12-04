@@ -609,12 +609,6 @@ class GroupedTab(QWidget):
             top.addWidget(self.mode_btn)
             self.count_label = add_status_label(top)
         self._clear_cb = None
-        if self._clear_mark is not None:
-            self._clear_cb = QCheckBox("Clear")
-            self._clear_cb.setToolTip("勾选后 Review 模式只显示 "
-                                      "Clear==1 的清晰鳍图")
-            self._clear_cb.toggled.connect(self._on_clear_toggled)
-            top.addWidget(self._clear_cb)
         if self._renamer is not None:
             self._rename_btn = QPushButton("Rename ID")
             self._rename_btn.setToolTip(
@@ -643,6 +637,18 @@ class GroupedTab(QWidget):
                 top.addWidget(self._shot_type_cb)
             if self._shot_info_provider is not None:
                 self._shot_info_label = add_status_label(top)
+        # Clear 复选框最后加: 顶栏已有其它控件才放进去, 否则保持游离
+        # (由宿主页面 take_clear_checkbox() 取走), 不为它单独开一条顶栏
+        if self._clear_mark is not None:
+            self._clear_cb = QCheckBox("Clear")
+            self._clear_cb.setToolTip("勾选后 Review 模式只显示 "
+                                      "Clear==1 的清晰鳍图")
+            self._clear_cb.toggled.connect(self._on_clear_toggled)
+            if top.count():
+                top.addWidget(self._clear_cb)
+            else:
+                self._clear_cb.setParent(self)
+                self._clear_cb.hide()
         if top.count():  # 没有任何控件时不加空顶栏
             top.addStretch(1)
             lay.addWidget(bar)
@@ -1059,7 +1065,7 @@ class GroupedTab(QWidget):
         if self._aspect_mover is not None:
             sub = menu.addMenu("Change Aspect")
             sub.setToolTip("把选中鳍图改为指定部位 (按 'Operate whole Track' "
-                           "扩展到同 track); 换部位的鳍脱离原海豚/社群")
+                           "扩展到同 track); 只改部位, 保留 FinID/海豚/社群")
             for label in ASPECT_LABELS.values():
                 act = sub.addAction(label)
                 act.triggered.connect(
@@ -1209,6 +1215,15 @@ class GroupedTab(QWidget):
         """"Clear" 复选框: 勾选后 Review 模式只显示 Clear==1 的清晰鳍图。"""
         self._clear_only = checked
         self._on_group(None)
+
+    def take_clear_checkbox(self):
+        """把 Clear 复选框从本页顶栏移出 (供宿主页面放进自己的顶栏)。
+        信号连接保持不变。"""
+        cb = self._clear_cb
+        if cb is None:
+            return None
+        cb.setParent(None)
+        return cb
 
     def _on_group(self, text):
         if self._overview and self._overview_provider is not None:

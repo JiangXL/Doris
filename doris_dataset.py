@@ -2029,10 +2029,9 @@ class Dataset:
         return moved
 
     def move_aspect(self, paths, group, use_track=False):
-        """改部位类别: 更新 fin_df 的 Aspect 列。use_track=True 时同
-        ShotID+TrackIDInShot 的鳍一起改。部位发生变化的鳍同时清除
-        DolphinID/SocialStructure (换了部位即脱离原海豚/社群); 已是目标部位
-        的鳍完全不动。返回实际改动的 {path: path}。"""
+        """改部位类别: 只更新 fin_df 的 Aspect 列 (分类修正, 不动 FinID/
+        DolphinID/SocialStructure)。use_track=True 时同 ShotID+TrackIDInShot
+        的鳍一起改; 已是目标部位的鳍完全不动。返回实际改动的 {path: path}。"""
         cls = {v: k for k, v in ASPECT_LABELS.items()}.get(group, group)
         mask = self.fin_df["fullpath"].isin(paths)
         if not mask.any():
@@ -2043,10 +2042,6 @@ class Dataset:
         if not changed.any():
             return {}
         self.fin_df.loc[changed, "Aspect"] = cls
-        if "DolphinID" in self.fin_df.columns:
-            self.fin_df.loc[changed, "DolphinID"] = pd.NA
-        if "SocialStructure" in self.fin_df.columns:
-            self.fin_df.loc[changed, "SocialStructure"] = pd.NA
         self._save_csv(self.fin_df, "FIN_METAINFO.csv")
         return {p: p for p in self.fin_df.loc[changed, "fullpath"].dropna()}
 

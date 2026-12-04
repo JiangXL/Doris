@@ -62,5 +62,12 @@
 error check: the finid with different aspect, 
 [] FinID/DolphinID relationship check
 [] the dolphin count doesn't update on match and review mode, as well as the FinID/Dph in full-viewer
-[] directly assign finid in fullviewer
+[x] directly assign finid in fullviewer
 
+[] split 用户确认过的和神经网络算出的 Clear,Aspect
+[x] allow user change aspect in Dolphin Review Tab
+[x] don't sync full-viewer, just follow old window size when new window is opened
+[] ? delete fin ?
+[] 1. after update fin box in FinID tag full viwer, the FinID Review Mode don't respond to the right click menu
+2. don't work. ONly work after the aspect was change in Aspect Tab
+[] update subgroup every time fin_df change

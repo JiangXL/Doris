@@ -111,6 +111,7 @@ class MainWindow(QMainWindow):
         self._group_tabs = []
         self._dolphin_tab = None
         self._dolphin_page = None
+        self._dolphin_clear_cb = None
         self._stats_tab = None
         self._low_quality_tab = None
         self._low_quality_grid = None
@@ -296,9 +297,11 @@ class MainWindow(QMainWindow):
         self._match_panel.unmatch_requested.connect(self._match_unmatch)
         self._dolphin_stack.addWidget(self._dolphin_tab)
         self._dolphin_stack.addWidget(self._match_panel)
-        # Review 模式: 左侧 DolphinID 列表, 右侧该海豚的全部鳍图 (只读)
+        # Review 模式: 左侧 DolphinID 列表, 右侧该海豚的全部鳍图
         self._dolphin_review_tab = GroupedTab(
             mover=None, full_resolver=ds.orig_of_fin,
+            full_boxes=ds.fin_boxes(),
+            box_editor=edit_box,
             labels=ds.dolphin_fin_labels(),
             orig_labels=photo_labels,
             clear_mark=ds.fin_clear_marks().__contains__,
@@ -313,6 +316,12 @@ class MainWindow(QMainWindow):
             self._dolphin_review_tab.grid.show_images([])
             QListWidgetItem("(no data)", self._dolphin_review_tab.group_list)
         self._dolphin_stack.addWidget(self._dolphin_review_tab)
+        # Clear 复选框移到 Dolphin 页顶栏 (Reorder 之后, 计数标签之前),
+        # 只在 Review 模式显示 (默认 Overview, 先隐藏)
+        self._dolphin_clear_cb = self._dolphin_review_tab.take_clear_checkbox()
+        if self._dolphin_clear_cb is not None:
+            top.insertWidget(3, self._dolphin_clear_cb)
+            self._dolphin_clear_cb.setVisible(False)
         lay.addWidget(self._dolphin_stack)
         idx = self.tabs.addTab(tab9, "Dolphin")
         self._dolphin_page = tab9
@@ -408,6 +417,8 @@ class MainWindow(QMainWindow):
         self._dolphin_mode_btn.setText(
             "Mode: %s" % self._dolphin_mode_actions[mode].text())
         self._btn_reorder_rel.setVisible(mode == "overview")
+        if self._dolphin_clear_cb is not None:
+            self._dolphin_clear_cb.setVisible(mode == "review")
         if mode == "review":
             self._dolphin_review_tab.set_groups(self.ds.dolphin_groups(),
                                                 keep_current=True)
@@ -430,6 +441,7 @@ class MainWindow(QMainWindow):
         if groups:
             rt._labels = self.ds.dolphin_fin_labels()
             rt._clear_mark = self.ds.fin_clear_marks().__contains__
+            rt._full_boxes = self.ds.fin_boxes()
             rt.set_groups(groups, keep_current=True)
 
     def _match_assign(self, name, cls, fid):
@@ -618,16 +630,52 @@ class MainWindow(QMainWindow):
                         "to rebuild them.")
             # 新鳍先显示 (延迟一帧重建), 再让用户指定 FinID
             QTimer.singleShot(0, self._refresh_tabs)
-            self._prompt_new_fin_id(new_idx, full)
+            self._prompt_assign_fin_id(new_idx, full)
+            QTimer.singleShot(0, self._refresh_tabs)
+            return self.ds.fin_boxes().get(path, [])
+        if action == "change_aspect":
+            # 原图查看器右键鳍框: 改部位 (index = identity, new_box = 部位标签)
+            df = self.ds.fin_df
+            if "identity" not in df.columns:
+                return None
+            rows = df[df["identity"] == index]
+            if rows.empty:
+                return None
+            full = df.at[rows.index[0], "fullpath"]
+            moved = self.ds.move_aspect([full], new_box)
+            if not moved:
+                return None
+            QTimer.singleShot(0, self._refresh_tabs)
+            return self.ds.fin_boxes().get(path, [])
+        if action == "assign_finid":
+            # 原图查看器右键鳍框: 给已有鳍指定/更换 FinID (index = identity)
+            df = self.ds.fin_df
+            if "identity" not in df.columns:
+                return None
+            rows = df[df["identity"] == index]
+            if rows.empty:
+                return None
+            keys = df["FinID"].map(self.ds._fid_key) \
+                if "FinID" in df.columns else None
+            if keys is None or not (keys.notna() & (keys != "0")).any():
+                QMessageBox.information(
+                    self, "Assign FinID",
+                    "No FinID available yet.\n"
+                    "Please run \"5. Cluster Fin\" first.")
+                return None
+            idx = rows.index[0]
+            self._prompt_assign_fin_id(idx, df.at[idx, "fullpath"],
+                                       is_new=False)
             QTimer.singleShot(0, self._refresh_tabs)
             return self.ds.fin_boxes().get(path, [])
         return None
 
-    def _prompt_new_fin_id(self, new_idx, full):
-        """新增鳍后让用户选择 FinID。
-        候选只含与新鳍同 aspect 的 FinID, 排除同原图 (同一张照片的多个鳍
+    def _prompt_assign_fin_id(self, new_idx, full, is_new=True):
+        """让用户为鳍选择 FinID (Add Fin 新鳍 / 原图查看器右键换 FinID)。
+        候选只含与该鳍同 aspect 的 FinID, 排除同原图 (同一张照片的多个鳍
         必然不同个体) 的 FinID; 同 shot (连拍) 的 FinID 最可能是同一海豚,
-        排在最前。显示 FinXXX(DphXXX)。Cancel/"0" 留未分类。
+        排在最前。显示 FinXXX(DphXXX)。Cancel 放弃; "0": 新鳍留未分类,
+        已有鳍 (is_new=False) 则取消 FinID (移入未分类)。
         无 FinID 列或无任何有效 FinID (未跑 Cluster Fin) 时不弹框直接返回。"""
         df = self.ds.fin_df
         if "FinID" not in df.columns:
@@ -660,12 +708,17 @@ class MainWindow(QMainWindow):
         items += [("0", "0"), ("New Fin ID...", "new")]
         items += [(disp(f), f) for f in sorted(other_fids)]
         labels = [d for d, _ in items]
+        title = "Add Fin" if is_new else "Assign FinID"
         text, ok = QInputDialog.getItem(
-            self, "Add Fin", "Assign new fin to FinID:", labels, 0, True)
+            self, title, "Assign fin to FinID:", labels, 0, True)
         if not ok:
             return
         text = text.strip()
-        if not text or text == "0":
+        if not text:
+            return
+        if text == "0":
+            if not is_new:  # 已有鳍选 "0" = 取消 FinID (移入未分类)
+                self.ds.move_selected_to_fin_id([full], "0")
             return
         fid = dict(items).get(text)
         if fid is None:
@@ -676,7 +729,7 @@ class MainWindow(QMainWindow):
         elif fid is not None:
             self.ds.move_selected_to_fin_id([full], fid)
         else:
-            QMessageBox.warning(self, "Add Fin", "Invalid FinID: %s" % text)
+            QMessageBox.warning(self, title, "Invalid FinID: %s" % text)
 
     def _refresh_fin_boxes_on_tabs(self, path):
         """更新所有依赖 fin_boxes 的 tab 上的框。"""
@@ -733,6 +786,7 @@ class MainWindow(QMainWindow):
         if groups:
             rt._labels = self.ds.dolphin_fin_labels()
             rt._clear_mark = self.ds.fin_clear_marks().__contains__
+            rt._full_boxes = self.ds.fin_boxes()
             rt.set_groups(groups, keep_current=True)
             rt._on_group(None)
         rt._needs_refresh = False

@@ -18,6 +18,8 @@ from PyQt6.QtGui import (
     QBrush, QColor, QDrag, QPen, QPalette, QKeySequence, QFont, QShortcut,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QMimeData, QPoint, QPointF, QRect, QRectF, QTimer, QEvent
+
+from doris_dataset import ASPECT_LABELS
 IMG_EXTS = (".jpg", ".jpeg", ".png")
 THUMB_SIZE = 256
 # Dolphin 配对鳍格高度: 与格宽保持 18:10, 上下两鳍图无缝相叠不留缝
@@ -1066,21 +1068,10 @@ class ImageViewerDialog(QDialog):
         self._show(index)
 
     def resizeEvent(self, event):
+        # 记录最近使用的尺寸, 作为下一个新开大图的初始尺寸;
+        # 已打开的各窗口尺寸互相独立, 不再同步
         global _LAST_VIEWER_SIZE
-        size = event.size()
-        _LAST_VIEWER_SIZE = size
-        # 与其它仍打开的大图窗口保持尺寸一致 (resize 只在尺寸不同时
-        # 再触发 resizeEvent, 一轮传播后全部相等, 不会往复)。
-        # 集合里可能留存 C++ 已删除的 wrapper (finished 未发的销毁路径),
-        # 访问前兜底清理, 不崩溃
-        for w in list(_OPEN_VIEWERS):
-            if w is self:
-                continue
-            try:
-                if w.size() != size:
-                    w.resize(size)
-            except RuntimeError:
-                _OPEN_VIEWERS.discard(w)
+        _LAST_VIEWER_SIZE = event.size()
         super().resizeEvent(event)
 
     def _show(self, index):
@@ -1315,8 +1306,29 @@ class ImageViewerDialog(QDialog):
         else:
             super().keyPressEvent(event)
 
+    def _box_at(self, pos):
+        """右键位置命中的鳍框 (图像像素坐标系); 嵌套时取最小框, 未命中返回 None。"""
+        path = self._paths[self._index]
+        boxes = self._boxes.get(path) or []
+        vp = self.view.viewport().mapFrom(self, pos)
+        sp = self.view.mapToScene(vp)
+        hits = [b for b in boxes
+                if b[0] <= sp.x() <= b[2] and b[1] <= sp.y() <= b[3]]
+        if not hits:
+            return None
+        return min(hits, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+
+    def _edit_box_action(self, action, box, payload=None):
+        """经 box_editor 回调执行鳍框动作 (assign_finid/change_aspect) 并重绘覆盖层。"""
+        path = self._paths[self._index]
+        updated = self._box_editor(path, action, box[6], new_box=payload)
+        if updated is not None:
+            self._boxes[path] = updated
+            self._refresh_overlay()  # 覆盖层重读 self._boxes, 不必重新解码
+
     def contextMenuEvent(self, event):
-        """右键菜单: 编辑框 / 添加鳍 / 排除 / 标记最佳; 编辑/添加模式下显示保存/取消。"""
+        """右键菜单: 指定 FinID / 编辑框 / 添加鳍 / 排除 / 标记最佳;
+        编辑/添加模式下显示保存/取消。"""
         menu = QMenu(self)
         if self._edit_mode:
             act = menu.addAction("Save changes")
@@ -1330,6 +1342,19 @@ class ImageViewerDialog(QDialog):
             path = self._paths[self._index]
             boxes = self._boxes.get(path)
             if self._box_editor is not None:
+                hit = self._box_at(event.pos())
+                if hit is not None and len(hit) > 6 and hit[6] is not None:
+                    act = menu.addAction("Assign FinID...")
+                    act.triggered.connect(
+                        lambda: self._edit_box_action("assign_finid", hit))
+                    sub = menu.addMenu("Change Aspect")
+                    cur_label = ASPECT_LABELS.get(str(hit[4]).lstrip("_"))
+                    for label in ASPECT_LABELS.values():
+                        act = sub.addAction(label)
+                        act.setEnabled(label != cur_label)
+                        act.triggered.connect(
+                            lambda _=False, l=label:
+                            self._edit_box_action("change_aspect", hit, l))
                 if boxes:
                     act = menu.addAction("Edit boxes")
                     act.triggered.connect(self._enter_edit_mode)
