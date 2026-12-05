@@ -3,15 +3,57 @@
 部位占比饼图 / DolphinID shot 数 (DL/DR 分组)。"""
 
 import os
+import warnings
 
 import numpy as np
 import networkx as nx
 
+from PyQt6.QtCore import QEvent, QObject, QTimer
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QMessageBox,
 )
 
 from .common import make_top_bar
+
+
+def _safe_tight_layout(fig):
+    """tight_layout 在画布过小时会放弃并打 UserWarning; 边距由调用方
+    (_fit / _fit_aspect_margin 等) 自行兜底, 这里静默掉避免刷屏。"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        fig.tight_layout()
+
+
+class _TightLayoutOnResize(QObject):
+    """事件过滤器: 画布被布局压缩时重算 tight_layout。
+
+    tight_layout 的边距是 figure 比例; 控件被压得比 figure 默认尺寸
+    小时, 标题/坐标轴标签会被裁在控件边缘 (PDF 导出不受影响)。
+    """
+
+    def __init__(self, fig, on_resize=None):
+        super().__init__()
+        self._fig = fig
+        self._size = (0, 0)
+        self._on_resize = on_resize
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize:
+            # 延迟到下一轮事件循环: 此时画布 resize 已同步 figure 尺寸,
+            # tight_layout 才能按真实尺寸算边距
+            QTimer.singleShot(0, self._fit)
+        return super().eventFilter(obj, event)
+
+    def _fit(self):
+        size = (self._fig.canvas.width(), self._fig.canvas.height())
+        if size != self._size:
+            self._size = size
+            # 画布过小时 tight_layout 会放弃并警告; 边距由 _fit_aspect_margin
+            # 等自行兜底, 这里静默掉该警告避免刷屏
+            _safe_tight_layout(self._fig)
+            self._fig.canvas.draw_idle()
+            if self._on_resize is not None:
+                self._on_resize()
 
 
 class StatisticsTab(QWidget):
@@ -22,7 +64,6 @@ class StatisticsTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         from matplotlib.figure import Figure
-        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
         self._root = None
         self._fin_counts = None
         self._shot_counts = None
@@ -34,7 +75,7 @@ class StatisticsTab(QWidget):
         self.fig_hist = Figure()
         self.fig_shot = Figure()
         self.fig_clear = Figure()
-        self.fig_pie = Figure()
+        self.fig_aspect = Figure()
         self.fig_dolphin = Figure()
         self.fig_social = Figure()
         self.fig_traffic = Figure()
@@ -59,14 +100,17 @@ class StatisticsTab(QWidget):
         plots = QHBoxLayout()
         left = QVBoxLayout()
         right = QVBoxLayout()
-        left.addWidget(FigureCanvasQTAgg(self.fig_hist))
-        left.addWidget(FigureCanvasQTAgg(self.fig_shot))
-        left.addWidget(FigureCanvasQTAgg(self.fig_social))
-        right.addWidget(FigureCanvasQTAgg(self.fig_pie))
-        right.addWidget(FigureCanvasQTAgg(self.fig_dolphin))
-        #right.addWidget(FigureCanvasQTAgg(self.fig_clear))
-        right.addWidget(FigureCanvasQTAgg(self.fig_traffic))
-        right.addWidget(FigureCanvasQTAgg(self.fig_timeline))
+        self._resize_filters = []
+        self._aspect_leg_spec = None  # (handles, kw): 图例自适应换列用
+        left.addWidget(self._canvas(self.fig_hist))
+        left.addWidget(self._canvas(self.fig_shot))
+        left.addWidget(self._canvas(self.fig_social))
+        right.addWidget(self._canvas(self.fig_aspect,
+                                     on_resize=self._fit_aspect_margin), 1)  # 占比小些
+        right.addWidget(self._canvas(self.fig_dolphin), 2)
+        #right.addWidget(self._canvas(self.fig_clear))
+        right.addWidget(self._canvas(self.fig_traffic), 2)
+        right.addWidget(self._canvas(self.fig_timeline), 2)
         plots.addLayout(left, 2)
         plots.addLayout(right, 1)
         main_layout.addLayout(plots)
@@ -74,6 +118,15 @@ class StatisticsTab(QWidget):
     def set_root(self, root):
         """设置项目根目录, 用于决定保存路径。"""
         self._root = root
+
+    def _canvas(self, fig, on_resize=None):
+        """带 resize 监听的 FigureCanvasQTAgg (保留过滤器引用防 GC)。"""
+        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+        canvas = FigureCanvasQTAgg(fig)
+        filt = _TightLayoutOnResize(fig, on_resize=on_resize)
+        canvas.installEventFilter(filt)
+        self._resize_filters.append(filt)
+        return canvas
 
 
     def _save_statistics(self):
@@ -116,7 +169,7 @@ class StatisticsTab(QWidget):
                                ylabel="shots")
         self._draw_social_network(ax3, self._social_data,
                                   title="Dolphin social network")
-        self._draw_pie(ax4, self._aspect_counts, "Fin aspect distribution",
+        self._draw_barh(ax4, self._aspect_counts, "Fin aspect distribution",
                         fontsize=10)
         self._draw_stacked_bar(ax5, self._dolphin_shot_counts,
                                "Shots per DolphinID", fontsize=8,
@@ -125,7 +178,7 @@ class StatisticsTab(QWidget):
                         fontsize=8)
         self._draw_traffic(ax7, self._traffic_data, fontsize=8)
         self._draw_timeline(ax8, self._timeline_data, fontsize=8)
-        fig.tight_layout()
+        _safe_tight_layout(fig)
 
     def _draw_bar(self, ax, counts, title, fontsize=5):
         if counts:
@@ -154,7 +207,7 @@ class StatisticsTab(QWidget):
                 self._draw_stacked_bar(ax, counts, title, ylabel="shots")
         else:
             self._draw_bar(ax, counts, title)
-        fig.tight_layout()
+        _safe_tight_layout(fig)
         fig.canvas.draw_idle()
 
     def _draw_hist(self, ax, values, title, bins=30, fontsize=7):
@@ -172,7 +225,7 @@ class StatisticsTab(QWidget):
         fig.clear()
         ax = fig.add_subplot(111)
         self._draw_hist(ax, values, title, bins)
-        fig.tight_layout()
+        _safe_tight_layout(fig)
         fig.canvas.draw_idle()
 
     def _draw_stacked_bar(self, ax, counts, title, fontsize=5,
@@ -209,16 +262,19 @@ class StatisticsTab(QWidget):
         fig.clear()
         ax = fig.add_subplot(111)
         self._draw_stacked_bar(ax, counts, title)
-        fig.tight_layout()
+        _safe_tight_layout(fig)
         fig.canvas.draw_idle()
 
-    def _draw_social_network(self, ax, social_data, title="Dolphin social network"):
+    def _draw_social_network(self, ax, social_data, title="Dolphin social network",
+                             min_edge_label_weight=2):
         """用 networkx 绘制海豚社会网络图。
 
         social_data: (nodes, edges, node_counts)
             nodes: list[str] — DolphinID
             edges: list[(u, v, weight)] — 共同出现的不同 ShotID 数
             node_counts: dict[DolphinID, int] — 每只海豚出现的 shot 数
+        min_edge_label_weight: 仅对 weight >= 该值的边绘制权重标签,
+            默认隐藏大量 weight=1 标签以减少重叠。
         """
         nodes, edges, node_counts = social_data
         ax.clear()
@@ -238,34 +294,28 @@ class StatisticsTab(QWidget):
             G.add_node(n)
         for u, v, w in edges:
             G.add_edge(u, v, weight=w)
-        counts = np.array([node_counts.get(n, 1) for n in nodes], dtype=float)
-        min_c, max_c = counts.min(), counts.max()
-        if max_c > min_c:
-            norm = (np.sqrt(counts) - np.sqrt(min_c)) / (
-                np.sqrt(max_c) - np.sqrt(min_c))
-        else:
-            norm = np.zeros_like(counts)
-        node_sizes = (200 + norm * 1000).tolist()
-        # 增大斥力常数 k 并增加迭代次数, 让节点/标签尽量不重叠
-        k = max(20.0, 10.0 / np.sqrt(len(nodes)))
-        pos = nx.spring_layout(G, weight="weight", seed=42, k=k,
+        # k 用 networkx 默认值 (≈√(1/n)): 斥力不再压过按权重缩放的引力,
+        # 连接越多的节点对靠得越近
+        pos = nx.spring_layout(G, weight="weight", seed=42,
                                iterations=200, threshold=1e-4)
         weights = [d["weight"] for _, _, d in G.edges(data=True)]
         max_w = max(weights) if weights else 1
         widths = [1.5 + 4 * w / max_w for w in weights]
         nx.draw_networkx_edges(
-            G, pos, ax=ax, width=widths, alpha=0.7,
+            G, pos, ax=ax, width=widths, alpha=1.0,
             edge_color="#377eb8", connectionstyle="arc3,rad=0.1",
             arrows=True, arrowstyle="-")
-        nx.draw_networkx_nodes(
-            G, pos, ax=ax, node_size=1,
-            #G, pos, ax=ax, node_size=node_sizes,
-            node_color="skyblue", edgecolors="white")
-        nx.draw_networkx_labels(
+        # 不画节点标记, 只保留文本标签; 细白描边 (path effects) 保证
+        # 可读性, 且不像色块 bbox 那样截断边线
+        from matplotlib.patheffects import withStroke
+        texts = nx.draw_networkx_labels(
             G, pos, ax=ax, labels={n: n for n in nodes}, font_size=8,
             font_color="#333333")
+        for txt in texts.values():
+            txt.set_path_effects([withStroke(linewidth=2.0, foreground="white")])
         edge_labels = {(u, v): "%d" % int(d["weight"])
-                       for u, v, d in G.edges(data=True)}
+                       for u, v, d in G.edges(data=True)
+                       if d["weight"] >= min_edge_label_weight}
         nx.draw_networkx_edge_labels(
             G, pos, ax=ax, edge_labels=edge_labels, font_size=7,
             font_color="#377eb8", bbox=dict(boxstyle="round,pad=0.12",
@@ -278,7 +328,7 @@ class StatisticsTab(QWidget):
         fig.clear()
         ax = fig.add_subplot(111)
         self._draw_social_network(ax, social_data, title)
-        fig.tight_layout()
+        _safe_tight_layout(fig)
         fig.canvas.draw_idle()
 
     def _draw_traffic(self, ax, traffic_data, fontsize=7):
@@ -310,7 +360,7 @@ class StatisticsTab(QWidget):
         fig.clear()
         ax = fig.add_subplot(111)
         self._draw_traffic(ax, traffic_data)
-        fig.tight_layout()
+        _safe_tight_layout(fig)
         fig.canvas.draw_idle()
 
     def _draw_timeline(self, ax, timeline_data, fontsize=7):
@@ -342,22 +392,92 @@ class StatisticsTab(QWidget):
         fig.clear()
         ax = fig.add_subplot(111)
         self._draw_timeline(ax, timeline_data)
-        fig.tight_layout()
+        _safe_tight_layout(fig)
         fig.canvas.draw_idle()
 
-    def _draw_pie(self, ax, aspect_counts, title, fontsize=9):
+    def _draw_barh(self, ax, aspect_counts, title, fontsize=9):
+        """单条水平分段条形图: 部位占比。段按数量降序; 名称+数量+百分比
+        全部放进横排图例 (段内不写字); 不画坐标轴。"""
         if aspect_counts:
-            labels = [k for k, _ in aspect_counts]
-            values = [v for _, v in aspect_counts]
-            ax.pie(values, labels=labels, autopct="%1.1f%%", startangle=90,
-                   textprops={"fontsize": fontsize})
+            pairs = sorted(aspect_counts, key=lambda kv: kv[1], reverse=True)
+            values = [v for _, v in pairs]
+            total = float(sum(values))
+            colors = ["#4C72B0", "#DD8452", "#55A868", "#C44E52"]
+            left = 0.0
+            seg_colors = []
+            for i, (lab, v) in enumerate(pairs):
+                color = colors[i % len(colors)]
+                seg_colors.append(color)
+                ax.barh([0], [v], left=left, color=color,
+                        edgecolor="white", height=0.5)
+                left += v
+            ax.set_xlim(0, total)
+            ax.set_ylim(-0.5, 0.5)
+            from matplotlib.patches import Patch
+            handles = [Patch(facecolor=c,
+                             label="%s %d (%.1f%%)"
+                             % (lab, v, 100 * v / total if total else 0))
+                      for (lab, v), c in zip(pairs, seg_colors)]
+            leg_kw = dict(fontsize=max(6, fontsize - 2), loc="upper right",
+                          bbox_to_anchor=(1.0, 0.0), frameon=False)
+            if ax.figure is self.fig_aspect:
+                # 存下图例规格, 供 resize 时自适应换列 (_fit_aspect_margin)
+                self._aspect_leg_spec = (handles, leg_kw)
+            ax.legend(handles=handles, ncol=len(pairs), **leg_kw)
         ax.set_title(title)
+        ax.axis("off")
+        self._fit_aspect_margin()
 
-    def _pie(self, fig, aspect_counts, title):
+    def _fit_aspect_margin(self):
+        """为 axes 下方的横排图例预留 figure 底部边距。
+
+        图例画在 axes 外 (bbox_to_anchor 挂到 axes 底边), 位置固定不压条;
+        画布窄到一行放不下时自动减列换行; tight_layout 每次 resize 会重算
+        边距, 这里再兜底保证够高。
+        """
+        fig = self.fig_aspect
+        if not fig.axes:
+            return
+        ax = fig.axes[0]
+        r = fig.canvas.get_renderer()
+        if r is None:
+            return
+        fig_w = fig.canvas.width()
+        fig_h = fig.canvas.height()
+        spec = self._aspect_leg_spec
+        if spec is not None and fig_w > 0 and ax.get_legend() is not None:
+            handles, leg_kw = spec
+            n = len(handles)
+            if n > 1:
+                # 从单行横排起逐列递减, 直到图例不越出画布 (x0>=0) 且不过高;
+                # 极小画布下单列也放不下时保持最后的横排布局, 好让竖排
+                # 图例不会把条形挤没
+                k = n
+                while k > 1:
+                    ax.legend(handles=handles, ncol=k, **leg_kw)
+                    ext = ax.get_legend().get_window_extent(r)
+                    if ext.x0 >= 0 and (fig_h <= 0
+                                        or ext.height <= fig_h * 0.75):
+                        break
+                    k -= 1
+        leg = ax.get_legend()
+        if leg is None:
+            return
+        h_lg = leg.get_window_extent(r).height
+        # bottom 必须严格小于 top, 否则 gridspec 抛 ValueError; 画布过矮时
+        # 图例放不下只能放弃预留 (被裁), 不能把 top 顶穿
+        top = fig.subplotpars.top
+        needed = (min((h_lg + 4.0) / fig_h, max(top - 0.02, 0.0))
+                  if fig_h else 0.0)
+        if fig.subplotpars.bottom < needed:
+            fig.subplots_adjust(bottom=needed)
+            fig.canvas.draw_idle()
+
+    def _barh(self, fig, aspect_counts, title):
         fig.clear()
         ax = fig.add_subplot(111)
-        self._draw_pie(ax, aspect_counts, title)
-        fig.tight_layout()
+        self._draw_barh(ax, aspect_counts, title)
+        _safe_tight_layout(fig)
         fig.canvas.draw_idle()
 
     def show_stats(self, fin_counts, shot_counts, aspect_counts, clear_values,
@@ -377,7 +497,7 @@ class StatisticsTab(QWidget):
         self._stacked_bar(self.fig_dolphin, dolphin_shot_counts,
                           "Shots per DolphinID")
         self._hist(self.fig_clear, clear_values, "Clearness distribution")
-        self._pie(self.fig_pie, aspect_counts, "Fin aspect distribution")
+        self._barh(self.fig_aspect, aspect_counts, "Fin aspect distribution")
         self._social_network(self.fig_social, social_network_data,
                              "Subgroup Network")
         self._traffic(self.fig_traffic, traffic_data)
