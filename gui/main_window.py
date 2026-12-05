@@ -15,7 +15,8 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QIcon, QImage
 
 from doris_dataset import Dataset
-from .tabs import DashboardTab, GroupedTab, StatisticsTab
+from .tabs import DashboardTab, GroupedTab
+from .statistics import StatisticsTab
 from .dolphin import DolphinTab, MatchPanel, CandidateList
 from .common import ImageGrid, make_top_bar, add_status_label
 from resource_paths import resource_path

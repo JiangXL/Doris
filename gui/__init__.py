@@ -5,6 +5,7 @@
 """
 
 from .main_window import MainWindow
-from .tabs import DashboardTab, GroupedTab, StatisticsTab
+from .tabs import DashboardTab, GroupedTab
+from .statistics import StatisticsTab
 from .dolphin import DolphinTab, MatchPanel
 from .common import ImageGrid, ThumbLoader, DolphinLoader
