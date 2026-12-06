@@ -757,14 +757,17 @@ class ImageGrid(QListWidget):
             open_image_viewer(open_fin_viewer(
                 paths, index, self, labels=self._labels,
                 on_exclude=self._full_open_exclude,
-                on_best=self._full_open_best))
+                on_best=self._full_open_best,
+                labels_provider=lambda: self._labels))
         else:
             # 原始照片: 鳍框/标签 + 框编辑/添加鳍/MISC
             open_image_viewer(open_orig_viewer(
                 paths, index, self, boxes=self._boxes,
                 labels=self._labels,
                 box_editor=self._box_editor,
-                on_misc=self._full_open_misc))
+                on_misc=self._full_open_misc,
+                boxes_provider=lambda: self._boxes,
+                labels_provider=lambda: self._labels))
 class _HandleItem(QGraphicsRectItem):
     """ResizableBoxItem 的 8 个拖拽把手 (角 + 边中点)。"""
 
@@ -996,6 +999,17 @@ _OPEN_VIEWERS = set()   # 保持 modeless 大图窗口的 Python 引用, 防 GC
 _LAST_VIEWER_SIZE = None   # 最近使用的大图窗口尺寸, 新窗口复用
 
 
+def notify_data_changed():
+    """FIN_METAINFO 变化 (FinID/DolphinID 改组等) 后由主窗口调用:
+    通知所有打开中的大图窗口刷新鳍框/标签标注 (带 provider 的窗口
+    会重取最新数据; 静态快照窗口保持打开时的数据)。"""
+    for dlg in list(_OPEN_VIEWERS):
+        try:
+            dlg.refresh_data()
+        except RuntimeError:
+            _OPEN_VIEWERS.discard(dlg)  # C++ 对象已销毁
+
+
 def open_image_viewer(dlg):
     """Modeless 打开大图窗口: 不阻塞主窗口, 可同时开多个; 关闭后自动释放。"""
     _OPEN_VIEWERS.add(dlg)
@@ -1008,32 +1022,39 @@ def open_image_viewer(dlg):
 
 
 def open_fin_viewer(paths, index, parent=None, labels=None,
-                    on_exclude=None, on_best=None):
+                    on_exclude=None, on_best=None, labels_provider=None):
     """鳍裁剪图查看器 (固定行为): 组内翻页 + 标签叠加, 回调仅排除/标记最佳。"""
     return ImageViewerDialog(paths, index, parent, labels=labels,
                              on_exclude=on_exclude, on_best=on_best,
-                             allow_add_fin=False)
+                             allow_add_fin=False,
+                             labels_provider=labels_provider)
 
 
 def open_orig_viewer(paths, index, parent=None, boxes=None, labels=None,
-                     box_editor=None, on_misc=None):
+                     box_editor=None, on_misc=None,
+                     boxes_provider=None, labels_provider=None):
     """原图查看器 (固定行为): 组内翻页 + 鳍框叠加,
     回调为框编辑/添加鳍 (A)/MISC 标记。
     不叠加 shot id 文字 (已在窗口标题); 鳍框上的 FinID 标注保留。"""
     return ImageViewerDialog(paths, index, parent, boxes=boxes, labels=labels,
                              box_editor=box_editor, on_misc=on_misc,
-                             allow_add_fin=True, show_label=False)
+                             allow_add_fin=True, show_label=False,
+                             boxes_provider=boxes_provider,
+                             labels_provider=labels_provider)
 
 
 class ImageViewerDialog(QDialog):
     """大图查看窗口。←/→ 切换组内上一张/下一张, =/- 放大/缩小, Ctrl+W 关闭。
     两种固定形态见 open_fin_viewer / open_orig_viewer:
     鳍裁剪图 = 标签叠加 + Delete/B 排除/标记最佳;
-    原图 = 鳍框/标签叠加 + 右键框编辑, A 添加鳍, M 标记 MISC。"""
+    原图 = 鳍框/标签叠加 + 右键框编辑, A 添加鳍, M 标记 MISC。
+    boxes_provider/labels_provider: 无参回调, 返回最新的 鳍框/标签 字典;
+    给定后数据集变化 (notify_data_changed) 时本窗口自动刷新 FinID/Dph 标注。"""
 
     def __init__(self, paths, index, parent=None, boxes=None, labels=None,
                  on_exclude=None, on_best=None, on_misc=None,
-                 box_editor=None, allow_add_fin=True, show_label=True):
+                 box_editor=None, allow_add_fin=True, show_label=True,
+                 boxes_provider=None, labels_provider=None):
         super().__init__(parent)
         # 独立顶层窗口: 不带此 flag 时父化的 QDialog 会被窗口管理器当作
         # 主窗口的瞬态窗口, 永远压在 Doris 主窗口之上
@@ -1042,6 +1063,8 @@ class ImageViewerDialog(QDialog):
         self._index = index
         self._boxes = boxes or {}
         self._labels = labels or {}
+        self._boxes_provider = boxes_provider
+        self._labels_provider = labels_provider
         self._show_label = show_label  # 原图查看器关: shot id 已在标题栏
         self._on_exclude = on_exclude
         self._on_best = on_best
@@ -1088,17 +1111,36 @@ class ImageViewerDialog(QDialog):
             # 场景范围只按原图算, 避免覆盖层/编辑框撑大 fitInView
             self._scene.setSceneRect(QRectF(pm.rect()))
         self._refresh_overlay()
+        self._update_title()
+        if not pm.isNull():
+            self.view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _update_title(self):
+        """窗口标题: 标签首 token (shot id) + 文件名 + 页码。"""
+        path = self._paths[self._index]
         label = self._labels.get(path) or self._labels.get(
             os.path.basename(path))
         # 标题最前显示 shot id (标签首 token; 鳍图标签为 'shot_x clr=.. conf=..')
         shot_id = label.split()[0] if label else None
         title = "%s  (%d/%d)" % (os.path.basename(path),
-                                 index + 1, len(self._paths))
+                                 self._index + 1, len(self._paths))
         if shot_id:
             title = "%s  %s" % (shot_id, title)
         self.setWindowTitle(title)
-        if not pm.isNull():
-            self.view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def refresh_data(self):
+        """数据集变化后由 notify_data_changed() 调用: 重取鳍框/标签并重建
+        当前图覆盖层, 使打开中的窗口实时反映 FinID/DolphinID 改动。
+        无 provider 的查看器 (静态快照) 不受影响。"""
+        if self._boxes_provider is not None:
+            self._boxes = self._boxes_provider()
+        if self._labels_provider is not None:
+            self._labels = self._labels_provider()
+        if self._boxes_provider is None and self._labels_provider is None:
+            return
+        self._update_title()
+        if not self._edit_mode and not self._add_mode:
+            self._refresh_overlay()
 
     def _refresh_overlay(self):
         """按当前图片重建鳍框/标签覆盖层 (干净 pixmap 之上的纯装饰项)。"""

@@ -772,13 +772,22 @@ class GroupedTab(QWidget):
                 return
             self._photo_type_setter(orig_paths, "MISC")
 
+        # full_resolver 是 Dataset.orig_of_fin 绑定方法, 经 __self__ 拿到
+        # 数据集: boxes_provider 使中键原图查看器的 FinID/Dph 标注随数据
+        # 变化实时刷新 (不依赖可能过期的 _full_boxes 快照)
+        _ds = getattr(self._full_resolver, "__self__", None)
+        _boxes_provider = getattr(_ds, "fin_boxes", None) \
+            if _ds is not None else None
+        boxes = _boxes_provider() if _boxes_provider is not None \
+            else self._full_boxes
         dlg = open_orig_viewer(origs, origs.index(orig), self,
-                               boxes=self._full_boxes,
+                               boxes=boxes,
                                labels=self._orig_labels,
                                box_editor=_edit_for_middle,
                                on_misc=_misc_for_middle
                                if self._photo_type_setter is not None
-                               else None)
+                               else None,
+                               boxes_provider=_boxes_provider)
         open_image_viewer(dlg)
 
     def set_groups(self, groups, tooltips=None, keep_current=False, boxes=None):

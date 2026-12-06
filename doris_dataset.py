@@ -70,7 +70,13 @@ class Dataset:
 
     def _load_meta(self, fname):
         p = os.path.join(self.meta_dir, fname)
-        return pd.read_csv(p) if os.path.isfile(p) else pd.DataFrame()
+        df = pd.read_csv(p) if os.path.isfile(p) else pd.DataFrame()
+        # CSV 空列读入为 float64; 向其写字符串会抛 TypeError
+        # (Invalid value 'X' for dtype 'float64'), 载入时统一转为 object
+        for col in df.columns:
+            if df[col].dtype.kind == "f" and df[col].isna().all():
+                df[col] = df[col].astype(object)
+        return df
 
     def orig_of_fin(self, fin_path):
         """鳍图路径 -> 原始全图路径 (找不到返回 None)。"""
@@ -110,6 +116,8 @@ class Dataset:
             return
         if "PhotoType" not in self.photo_df.columns:
             self.photo_df["PhotoType"] = ""
+        if "ShotType" not in self.photo_df.columns:
+            self.photo_df["ShotType"] = ""
         names = {os.path.basename(p) for p in paths if p}
         mask = self.photo_df["PhotoName"].isin(names)
         if not mask.any():
@@ -401,7 +409,7 @@ class Dataset:
 
     def rename_dolphin_ids(self):
         """把所有 DolphinID 重新编号为 Dph001..DphN (N=当前 DolphinID 数量),
-        保持原排序顺序; 写回 FIN_METAINFO.csv 与 DOLPHINS.csv 并返回映射。"""
+        保持原排序顺序; 写回 FIN_METAINFO.csv 并返回映射。"""
         df = self.fin_df
         if df.empty or "DolphinID" not in df.columns:
             return {}
@@ -419,25 +427,14 @@ class Dataset:
         df["DolphinID"] = df["DolphinID"].map(
             lambda x: mapping.get(str(x), x))
         self._save_csv(df, "FIN_METAINFO.csv")
-        # 同步 DOLPHINS.csv 中的空海豚记录
-        #p = os.path.join(self.meta_dir, "DOLPHINS.csv")
-        #if os.path.isfile(p):
-        #    try:
-        #        extras = pd.read_csv(p)
-        #        if "DolphinID" in extras.columns:
-        #            extras["DolphinID"] = extras["DolphinID"].astype(str).map(
-        #                lambda x: mapping.get(x, x))
-        #            extras.to_csv(p, index=False)
-        #    except Exception:
-        #        pass
         return mapping
 
     def apply_dolphin_order(self, order):
         """按给定顺序把所有 DolphinID 重新编号为 Dph001..DphN。
 
         order: DolphinID 列表, 新编号按列表顺序分配。缺少的海豚按
-        self.dolphins() 原顺序补到末尾。写回 FIN_METAINFO.csv 与
-        DOLPHINS.csv (若存在) 并清空相关缓存。
+        self.dolphins() 原顺序补到末尾。写回 FIN_METAINFO.csv 并清空
+        相关缓存。
         """
         if not order:
             return {}
@@ -456,17 +453,6 @@ class Dataset:
         df["DolphinID"] = df["DolphinID"].map(
             lambda x: mapping.get(str(x), x))
         self._save_csv(df, "FIN_METAINFO.csv")
-        # 同步 DOLPHINS.csv 中的空海豚记录
-        p = os.path.join(self.meta_dir, "DOLPHINS.csv")
-        if os.path.isfile(p):
-            try:
-                extras = pd.read_csv(p)
-                if "DolphinID" in extras.columns:
-                    extras["DolphinID"] = extras["DolphinID"].astype(str).map(
-                        lambda x: mapping.get(x, x))
-                    extras.to_csv(p, index=False)
-            except Exception:
-                pass
         self._invalidate_cache()
         return mapping
 
@@ -1159,6 +1145,21 @@ class Dataset:
         return out
 
     # 9. 海豚配对: DL/DR 鳍配对
+    def new_dolphin(self):
+        """分配下一个未使用的 DolphinID (Dph%03d, 顺延编号), 返回名字。
+
+        空海豚不落盘: 只有被分配了鳍图才成为真实记录 (FIN_METAINFO.csv 的
+        DolphinID 列是唯一事实来源); 未分配的名字重载后消失, 不留账本文件。
+        """
+        df = self.fin_df
+        nums = []
+        if not df.empty and "DolphinID" in df.columns:
+            for v in df["DolphinID"].dropna().unique():
+                m = re.match(r"Dph(\d+)$", str(v).strip())
+                if m:
+                    nums.append(int(m.group(1)))
+        return "Dph%03d" % (max(nums) + 1 if nums else 1)
+
     def dolphins(self, match_threshold=0.5):
         """[(name, dl_fid, dr_fid, dl_path, dr_path)]。
         配对关系存于 fin_df 的 DolphinID 列并写回 CSV:
@@ -1200,7 +1201,7 @@ class Dataset:
             n = dph_of(fid, "DR")
             if n:
                 pairs.setdefault(n, {})["dr"] = fid
-        # 新名字顺延编号 (含已有和用户创建的名字)
+        # 新名字顺延编号
         nums = [int(m.group(1)) for n in pairs
                 for m in [re.match(r"Dph(\d+)$", n)] if m]
         nxt = max(nums) + 1 if nums else 1
@@ -1279,7 +1280,7 @@ class Dataset:
     def dolphin_groups(self):
         """DolphinID -> 该海豚全部鳍图路径 (按 DolphinID 排序)。
 
-        包含 FIN_METAINFO.csv 中有鳍图的海豚。
+        只包含 FIN_METAINFO.csv 中有鳍图的海豚; 空海豚不落盘, 不出现。
         """
         key = "dolphin_groups"
         if key in self._cache:

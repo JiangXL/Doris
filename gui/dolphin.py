@@ -26,17 +26,20 @@ from .common import (
 )
 
 
-def _show_fin_viewer(parent, paths, current, labels):
-    """鳍裁剪图查看器: 组内翻页 + 标签叠加, 从 current 所在位置开始。"""
+def _show_fin_viewer(parent, paths, current, labels, labels_provider=None):
+    """鳍裁剪图查看器: 组内翻页 + 标签叠加, 从 current 所在位置开始。
+    labels_provider: 无参回调返回最新标签字典, 数据集变化时窗口自动刷新。"""
     if not paths:
         return
     idx = paths.index(current) if current in paths else 0
-    open_image_viewer(open_fin_viewer(paths, idx, parent, labels=labels))
+    open_image_viewer(open_fin_viewer(paths, idx, parent, labels=labels,
+                                       labels_provider=labels_provider))
 
 
-def _show_orig_viewer(parent, fins, current, orig_resolver, boxes, labels):
+def _show_orig_viewer(parent, fins, current, orig_resolver, boxes, labels,
+                      boxes_provider=None, labels_provider=None):
     """原图查看器: fins 映射到原图 (去重保序), 从 current 对应原图开始,
-    叠加鳍框/标签。"""
+    叠加鳍框/标签。boxes_provider/labels_provider: 数据集变化时刷新标注。"""
     if orig_resolver is None or not fins:
         return
     origs = []
@@ -49,7 +52,9 @@ def _show_orig_viewer(parent, fins, current, orig_resolver, boxes, labels):
     cur = orig_resolver(current) if current else None
     idx = origs.index(cur) if cur in origs else 0
     open_image_viewer(open_orig_viewer(origs, idx, parent, boxes=boxes,
-                                       labels=labels))
+                                        labels=labels,
+                                        boxes_provider=boxes_provider,
+                                        labels_provider=labels_provider))
 
 
 def _side_browse_set(fin_lister, name, cls, current):
@@ -178,13 +183,16 @@ class DolphinTab(QListWidget):
     def _open_fin_side(self, name, cls, path):
         """双击鳍格: 鳍裁剪图查看器 (该海豚该侧全部鳍 + 标签)。"""
         paths = _side_browse_set(self._fin_lister, name, cls, path)
-        _show_fin_viewer(self, paths, path, self._fin_labels())
+        _show_fin_viewer(self, paths, path, self._fin_labels(),
+                         labels_provider=self._fin_labels)
 
     def _open_orig_side(self, name, cls, path):
         """中键鳍格: 原图查看器 (鳍框/标签叠加)。"""
         fins = _side_browse_set(self._fin_lister, name, cls, path)
         _show_orig_viewer(self, fins, path, self._orig_resolver,
-                          self._photo_boxes(), self._photo_labels())
+                          self._photo_boxes(), self._photo_labels(),
+                          boxes_provider=self._photo_boxes,
+                          labels_provider=self._photo_labels)
 
     def mousePressEvent(self, event):
         self._press_top = False
@@ -806,7 +814,9 @@ class MatchPanel(QWidget):
         """中键候选: 原图查看器 (鳍框/标签叠加)。"""
         fins = [p for p in self.cand_list.candidate_paths() if p]
         _show_orig_viewer(self, fins, path, self._orig_resolver,
-                          self._photo_boxes(), self._photo_labels())
+                          self._photo_boxes(), self._photo_labels(),
+                          boxes_provider=self._photo_boxes,
+                          labels_provider=self._photo_labels)
 
     def _open_side_viewer(self, cls, path, orig):
         if self._name is None or not path:
@@ -814,9 +824,12 @@ class MatchPanel(QWidget):
         fins = _side_browse_set(self._fin_lister, self._name, cls, path)
         if orig:
             _show_orig_viewer(self, fins, path, self._orig_resolver,
-                              self._photo_boxes(), self._photo_labels())
+                              self._photo_boxes(), self._photo_labels(),
+                              boxes_provider=self._photo_boxes,
+                              labels_provider=self._photo_labels)
         else:
-            _show_fin_viewer(self, fins, path, self._fin_labels())
+            _show_fin_viewer(self, fins, path, self._fin_labels(),
+                             labels_provider=self._fin_labels)
 
     def resizeEvent(self, event):
         """候选鳍图与中间列鳍格等大。"""

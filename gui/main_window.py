@@ -18,7 +18,8 @@ from doris_dataset import Dataset
 from .tabs import DashboardTab, GroupedTab
 from .statistics import StatisticsTab
 from .dolphin import DolphinTab, MatchPanel, CandidateList
-from .common import ImageGrid, make_top_bar, add_status_label
+from .common import ImageGrid, make_top_bar, add_status_label, \
+    notify_data_changed
 from resource_paths import resource_path
 
 DORIS_VERSION = "0.2.5"
@@ -71,6 +72,8 @@ class MainWindow(QMainWindow):
             if tab is w:
                 if getattr(tab, "_needs_refresh", False):
                     self._rebuild_group_tab(tab, title, fn)
+                    # 重建后网格数据已最新, 刷新打开的大图窗口标注
+                    notify_data_changed()
                 return
         if w is getattr(self, "_dolphin_page", None):
             cur = self._dolphin_stack.currentWidget()
@@ -417,6 +420,7 @@ class MainWindow(QMainWindow):
             act.setChecked(k == mode)
         self._dolphin_mode_btn.setText(
             "Mode: %s" % self._dolphin_mode_actions[mode].text())
+        self._update_dolphin_count()
         self._btn_reorder_rel.setVisible(mode == "overview")
         if self._dolphin_clear_cb is not None:
             self._dolphin_clear_cb.setVisible(mode == "review")
@@ -445,11 +449,32 @@ class MainWindow(QMainWindow):
             rt._full_boxes = self.ds.fin_boxes()
             rt.set_groups(groups, keep_current=True)
 
+    def _update_dolphin_count(self):
+        """顶栏海豚总数标签: 与当前 dolphins() 一致。
+        Overview 模式由 DolphinTab.count_changed 触发, Match/Review 模式
+        下没有该信号, 由本方法在各数据变更入口刷新。"""
+        lbl = getattr(self, "_dolphin_count_label", None)
+        if lbl is not None:
+            lbl.setText("海豚总数: %d" % len(self.ds.dolphins()))
+
+    def _notify_data_changed(self):
+        """FinID/DolphinID 变化 (Match/Review 操作等): 隐藏页标记脏,
+        切换过去时重建; 并通知打开的大图窗口刷新 FinID/Dph 标注。"""
+        for title, tab, fn in self._group_tabs:
+            if not tab.isVisible():
+                tab._needs_refresh = True
+        if self._low_quality_tab is not None \
+                and not self._low_quality_tab.isVisible():
+            self._low_quality_tab._needs_refresh = True
+        notify_data_changed()
+
     def _match_assign(self, name, cls, fid):
         """Match Mode: 候选鳍拖入鳍格, 确认配对后刷新并保持当前海豚。"""
         self.ds.assign_dolphin_fin(name, fid, cls)
         self._match_panel.show_dolphins(self.ds.dolphins(), keep=name)
         self._refresh_dolphin_review()
+        self._update_dolphin_count()
+        self._notify_data_changed()
         self._refresh_stats()
 
     def _match_unmatch(self, cls, fid):
@@ -458,6 +483,8 @@ class MainWindow(QMainWindow):
         self._match_panel.show_dolphins(
             self.ds.dolphins(), keep=self._match_panel.current_name())
         self._refresh_dolphin_review()
+        self._update_dolphin_count()
+        self._notify_data_changed()
         self._refresh_stats()
 
     def _create_dolphin_from_dr(self, src_name):
@@ -541,6 +568,7 @@ class MainWindow(QMainWindow):
         social_map = self.ds.dolphin_social_map()
         self._dolphin_tab.show_dolphins(self.ds.dolphins(), social=social_map)
         self._refresh_dolphin_review()
+        self._notify_data_changed()
         self._refresh_stats()
 
     def _refresh_stats(self):
@@ -814,6 +842,7 @@ class MainWindow(QMainWindow):
         ds = self.ds
         dolphins = ds.dolphins()
         social_map = ds.dolphin_social_map()
+        self._update_dolphin_count()
         for title, tab, fn in self._group_tabs:
             if tab.isVisible():
                 self._rebuild_group_tab(tab, title, fn)
@@ -851,3 +880,5 @@ class MainWindow(QMainWindow):
                 self._rebuild_low_quality()
             else:
                 self._low_quality_tab._needs_refresh = True
+        # 打开的大图窗口: 刷新 FinID/Dph 标注 (各可见页已重建完毕)
+        notify_data_changed()
