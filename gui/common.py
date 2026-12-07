@@ -20,6 +20,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QMimeData, QPoint, QPointF, QRect, QRectF, QTimer, QEvent
 
 from doris_dataset import ASPECT_LABELS
+from .photo_buffer import viewer_buffer
 IMG_EXTS = (".jpg", ".jpeg", ".png")
 THUMB_SIZE = 256
 # Dolphin 配对鳍格高度: 与格宽保持 18:10, 上下两鳍图无缝相叠不留缝
@@ -234,8 +235,8 @@ class ThumbLoader(QThread):
             sz.transpose()
         # setScaledSize 不保持宽高比, 需按原始尺寸(含 EXIF 旋转)手动算目标尺寸
         sz.scale(self._thumb_size, self._thumb_size, Qt.AspectRatioMode.KeepAspectRatio)
-        reader.setScaledSize(sz)
-        img = reader.read()
+        reader.setScaledSize(sz) # libjpeg-turbo supports DCT scaled decoding at 1/2, 1/4, 1/8 directly?
+        img = reader.read() # 
         if not img.isNull() and use_cache:
             try:
                 os.makedirs(self._cache_dir, exist_ok=True)
@@ -1101,8 +1102,13 @@ class ImageViewerDialog(QDialog):
         index = max(0, min(index, len(self._paths) - 1))
         self._index = index
         path = self._paths[index]
-        reader = QImageReader(path)
-        pm = QPixmap.fromImage(reader.read())
+        # 共享缓存: 命中即零解码; 未命中解码一次并入缓存
+        img = viewer_buffer().get(path)
+        if img is None:
+            img = QImageReader(path).read()
+            if not img.isNull():
+                viewer_buffer().put(path, img)
+        pm = QPixmap.fromImage(img)
         if self._item is None:
             self._item = self._scene.addPixmap(pm)
         else:
@@ -1112,8 +1118,15 @@ class ImageViewerDialog(QDialog):
             self._scene.setSceneRect(QRectF(pm.rect()))
         self._refresh_overlay()
         self._update_title()
+        if self.isActiveWindow():
+            # 焦点窗口上报: 后台线程预加载窗口偏移内的照片
+            viewer_buffer().set_window(self._paths, index)
         if not pm.isNull():
             self.view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def focusInEvent(self, event):
+        viewer_buffer().set_window(self._paths, self._index)
+        super().focusInEvent(event)
 
     def _update_title(self):
         """窗口标题: 标签首 token (shot id) + 文件名 + 页码。"""
