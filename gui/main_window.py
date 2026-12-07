@@ -9,7 +9,7 @@ import pandas as pd
 from PyQt6.QtWidgets import (
     QMainWindow, QTabWidget, QWidget, QMessageBox, QVBoxLayout, QHBoxLayout,
     QPushButton, QToolButton, QMenu, QStackedWidget, QListWidgetItem,
-    QInputDialog,
+    QInputDialog, QApplication,
 )
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QIcon, QImage
@@ -148,6 +148,8 @@ class MainWindow(QMainWindow):
         # Dataset 可容忍缺失文件 (空 dataframe), 因此始终创建, 用于初始化各页
         ds = Dataset(root)
         self.ds = ds
+        # 应用退出时同步写回常驻矩阵 (后台写回线程可能尚未落盘)
+        QApplication.instance().aboutToQuit.connect(ds.flush_matrices_sync)
 
         # 1-4. 分组页 (支持拖拽改组: 只更新 dataframe 并写回 CSV, 不动文件)
         shot_boxes = ds.fin_boxes()  # Continuous Shots 页画鳍框
@@ -649,7 +651,7 @@ class MainWindow(QMainWindow):
             feat_file = os.path.join(self.ds.meta_dir, "FIN_DEEPFEATURES.npy")
             if os.path.isfile(feat_file):
                 import numpy as np
-                d = np.load(feat_file).shape[1]
+                d = np.load(feat_file, mmap_mode="r").shape[1]
                 ok = self.ds._expand_similarity_for_new_fin(np.zeros((1, d)))
                 if ok is False:
                     QMessageBox.warning(

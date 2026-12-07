@@ -21,6 +21,10 @@ import numpy as np
 
 ASPECT_LABELS = {"DL": "LEFT", "DR": "RIGHT", "MISC": "MISC", "ND":"Not Dolphin"}
 
+# SIMILARITY/CONNECTION 矩阵的常驻与落盘 dtype: float16 (值域 [0,1],
+# 0/1 精确, 舍入 ~1e-3); 特征矩阵 FIN_DEEPFEATURES 保持 float32
+SIM_DT = np.float16
+
 class Dataset:
     """从 root 目录加载全部元数据。"""
 
@@ -59,6 +63,18 @@ class Dataset:
         self.similarity_matrix = None
         self.connection_matrix = None
         self._mat_loaded = False
+        # 常驻矩阵 (带容量余量): 内存为唯一事实来源,
+        # add-fin 只做 O(N) 行/列追加, 磁盘写回由后台线程延迟完成;
+        # SIMILARITY/CONNECTION 用 SIM_DT (float16), 特征用 float32
+        self._feat_lock = threading.RLock()
+        self._feat_res = None    # (cap, d) float32
+        self._sim_res = None     # (cap, cap) SIM_DT
+        self._conn_res = None    # (cap, cap) SIM_DT
+        self._mat_cap = 0
+        self._mat_n = 0          # 常驻矩阵有效行数
+        self._mat_dirty = False
+        self._flush_thread = None
+        self._flush_wake = threading.Event()
 
     def _invalidate_cache(self, keys=None):
         """清空只读视图缓存; keys=None 时全部清空。"""
@@ -577,25 +593,72 @@ class Dataset:
         self._mat_loaded = True
         conn_file = os.path.join(self.meta_dir, "FIN_CONNECTION.npy")
         sim_file = os.path.join(self.meta_dir, "FIN_SIMILARITY.npy")
+        feat_file = os.path.join(self.meta_dir, "FIN_DEEPFEATURES.npy")
         if not os.path.isfile(conn_file) and os.path.isfile(sim_file):
             # 首次使用: 复制 baseline 作为可编辑的 CONNECTION
             shutil.copy2(sim_file, conn_file)
         n = len(self.fin_df)
-        if os.path.isfile(sim_file):
+        sim = self._load_matrix(sim_file, n)
+        conn = self._load_matrix(conn_file, n)
+        if sim is None and conn is None:
+            return None
+        feats = None
+        if os.path.isfile(feat_file):
             try:
-                m = np.load(sim_file)
-                if m.shape[0] == n:
-                    self.similarity_matrix = m
+                f = np.load(feat_file, mmap_mode="r")
+                if f.shape[0] == n:
+                    feats = np.asarray(f, dtype=np.float32)
             except Exception:
-                pass
-        if os.path.isfile(conn_file):
-            try:
-                m = np.load(conn_file)
-                if m.shape[0] == n:
-                    self.connection_matrix = m
-            except Exception:
-                pass
+                feats = None
+        self._mat_cap = max(64, n + max(64, n // 4))
+        self._mat_n = n
+        self._sim_res = self._padded(sim, self._mat_cap)
+        self._conn_res = self._padded(conn, self._mat_cap) \
+            if conn is not None else None
+        if feats is not None:
+            self._feat_res = np.zeros(
+                (self._mat_cap, feats.shape[1]), dtype=np.float32)
+            self._feat_res[:n] = feats
+        else:
+            self._feat_res = None
+        self.similarity_matrix = self._sim_res
+        self.connection_matrix = self._conn_res
         return self.connection_matrix
+
+    @staticmethod
+    def _load_matrix(path, n):
+        """读 SIMILARITY/CONNECTION npy 并校验行数 == n, 返回 SIM_DT
+        (float16) 数组; 缺失/失步返回 None。旧 dtype 文件在载入时转换。"""
+        if not os.path.isfile(path):
+            return None
+        try:
+            m = np.load(path, mmap_mode="r")
+            if m.shape[0] != n:
+                return None
+            return np.asarray(m, dtype=SIM_DT)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _padded(m, cap):
+        """把 (n, n) 矩阵拷入 (cap, cap) 零填充 SIM_DT 常驻数组。"""
+        out = np.zeros((cap, cap), dtype=SIM_DT)
+        n = m.shape[0]
+        out[:n, :n] = m
+        return out
+
+    def _load_feat_row(self, cap, feat_file, i):
+        """读特征文件为 (cap, d) float32 常驻数组 (前 i 行有效);
+        行数失步或读失败返回 None。"""
+        try:
+            f = np.load(feat_file, mmap_mode="r")
+            if f.shape[0] != i:
+                return None
+            out = np.zeros((cap, f.shape[1]), dtype=np.float32)
+            out[:i] = f
+            return out
+        except Exception:
+            return None
 
     def similar_fins(self, group, threshold=0.2):
         """与当前 FinID 两两相似度 > threshold 的其它个体鳍图 (同 aspect)。
@@ -1890,7 +1953,7 @@ class Dataset:
         (调用方应提示用户重跑 Analyse Fin); 其余情况返回 True。
         """
         if not hasattr(self, "_feat_lock"):
-            self._feat_lock = threading.Lock()
+            self._feat_lock = threading.RLock()
         with self._feat_lock:
             return self._expand_similarity_for_new_fin_impl(new_feature)
 
@@ -1901,6 +1964,83 @@ class Dataset:
         self.connection_matrix = None
         self._invalidate_cache()
 
+    def _grow_capacity(self):
+        """翻倍常驻矩阵容量余量 (持锁调用)。"""
+        cap = max(self._mat_cap * 2, 64)
+        n = self._mat_n
+        if self._feat_res is not None:
+            nf = np.zeros((cap, self._feat_res.shape[1]), np.float32)
+            nf[:n] = self._feat_res[:n]
+            self._feat_res = nf
+        if self._sim_res is not None:
+            ns = np.zeros((cap, cap), SIM_DT)
+            ns[:n, :n] = self._sim_res[:n, :n]
+            self._sim_res = ns
+        if self._conn_res is not None:
+            nc = np.zeros((cap, cap), SIM_DT)
+            nc[:n, :n] = self._conn_res[:n, :n]
+            self._conn_res = nc
+        self._mat_cap = cap
+        self.similarity_matrix = self._sim_res
+        self.connection_matrix = self._conn_res
+
+    def _mark_dirty(self):
+        """标记矩阵脏并唤醒后台写回线程 (连续多次 add 合并成一次落盘)。"""
+        self._mat_dirty = True
+        self._flush_wake.set()
+        t = self._flush_thread
+        if t is None or not t.is_alive():
+            self._flush_thread = threading.Thread(
+                target=self._flush_loop, daemon=True)
+            self._flush_thread.start()
+
+    def _flush_loop(self):
+        while True:
+            self._flush_wake.wait(timeout=0.3)
+            self._flush_wake.clear()
+            with self._feat_lock:
+                if not self._mat_dirty:
+                    continue
+                self._mat_dirty = False
+                snaps = self._snapshot_matrices()
+            self._write_matrices_atomic(snaps)
+
+    def _snapshot_matrices(self):
+        """拷贝常驻矩阵的有效部分 (持锁调用)。"""
+        n = self._mat_n
+        snaps = []
+        if self._feat_res is not None:
+            snaps.append((os.path.join(self.meta_dir, "FIN_DEEPFEATURES.npy"),
+                          np.array(self._feat_res[:n], dtype=np.float32,
+                                   copy=True)))
+        if self._sim_res is not None:
+            snaps.append((os.path.join(self.meta_dir, "FIN_SIMILARITY.npy"),
+                          np.array(self._sim_res[:n, :n], dtype=SIM_DT,
+                                   copy=True)))
+        if self._conn_res is not None:
+            snaps.append((os.path.join(self.meta_dir, "FIN_CONNECTION.npy"),
+                          np.array(self._conn_res[:n, :n], dtype=SIM_DT,
+                                   copy=True)))
+        return snaps
+
+    @staticmethod
+    def _write_matrices_atomic(snaps):
+        """temp + os.replace 原子落盘, 读方永远看不到半截文件。"""
+        for path, arr in snaps:
+            tmp = path + ".tmp%d.npy" % os.getpid()
+            with open(tmp, "wb") as f:
+                np.save(f, arr)
+            os.replace(tmp, path)
+
+    def flush_matrices_sync(self):
+        """同步写回脏矩阵 (应用退出等); 无脏数据时不做任何事。"""
+        with self._feat_lock:
+            if not self._mat_dirty:
+                return
+            self._mat_dirty = False
+            snaps = self._snapshot_matrices()
+        self._write_matrices_atomic(snaps)
+
     def _expand_similarity_for_new_fin_impl(self, new_feature):
         if new_feature is None:
             return True
@@ -1909,90 +2049,89 @@ class Dataset:
         conn_file = os.path.join(self.meta_dir, "FIN_CONNECTION.npy")
         if not os.path.isfile(feat_file):
             return True
-
-        old_features = np.load(feat_file)
-        N = len(old_features)
-        f_new = np.asarray(new_feature).reshape(1, -1)
-
-        # 直接从磁盘读旧矩阵: fin_df 已含新行 (N+1), _ensure_matrices 的
-        # 行数校验 (shape == len(fin_df)) 必然失败, 不能走它
-        old_sim = old_conn = None
-        for path in (sim_file, conn_file):
-            if not os.path.isfile(path):
-                continue
-            m = np.load(path)
-            if m.shape != (N, N):
-                # 矩阵与特征/元数据已失步: 拒绝追加, 由调用方提示重跑 Analyse Fin
-                return False
-            if path is sim_file:
-                old_sim = m
+        with self._feat_lock:
+            n = len(self.fin_df)      # 含新行
+            i = n - 1                # 新行在常驻矩阵中的下标
+            self._ensure_matrices()   # 幂等; 失步时成员为 None
+            if self._mat_n != i:
+                # 常驻未对齐 fin_df (首次加载/被重置): 用磁盘旧矩阵重建;
+                # 磁盘矩阵行数 != i 即失步, 拒绝追加
+                old_sim = self._load_matrix(sim_file, i)
+                old_conn = self._load_matrix(conn_file, i)
+                if (old_sim is None and os.path.isfile(sim_file)) or \
+                        (old_conn is None and os.path.isfile(conn_file)):
+                    return False      # 失步: 调用方提示重跑 Analyse Fin
+                cap = max(self._mat_cap, i + max(64, i // 4), 64)
+                self._mat_cap = cap
+                self._mat_n = i
+                self._sim_res = self._padded(old_sim, cap) \
+                    if old_sim is not None else None
+                self._conn_res = self._padded(old_conn, cap) \
+                    if old_conn is not None else None
+                self._feat_res = self._load_feat_row(cap, feat_file, i)
+                self.similarity_matrix = self._sim_res
+                self.connection_matrix = self._conn_res
+            if self._feat_res is None:
+                return False          # 特征文件失步
+            if self._mat_cap < n:
+                self._grow_capacity()
+            f_new = np.asarray(new_feature, dtype=np.float32).reshape(1, -1)
+            self._feat_res[i] = f_new[0]
+            csv_path = os.path.join(self.meta_dir, "FIN_DEEPFEATURES.csv")
+            new_row = self.fin_df.iloc[[-1]][["PhotoName", "Path"]]
+            if os.path.isfile(csv_path):
+                new_row.to_csv(csv_path, mode="a", header=False, index=False)
             else:
-                old_conn = m
-        if old_conn is None:
-            old_conn = old_sim  # 无 CONNECTION 时以 SIMILARITY 为基线
-
-        # 追加零特征行 (Cluster Fin 未跑过时也要保持特征与 FIN_METAINFO 1:1)
-        new_features = np.vstack([old_features, f_new])
-        np.save(feat_file, new_features)
-        csv_path = os.path.join(self.meta_dir, "FIN_DEEPFEATURES.csv")
-        new_row = self.fin_df.iloc[[-1]][["PhotoName", "Path"]]
-        if os.path.isfile(csv_path):
-            new_row.to_csv(csv_path, mode="a", header=False, index=False)
-        else:
-            new_row.to_csv(csv_path, index=False)
-
-        if old_sim is None:
-            # Cluster Fin 未跑过: 相似度矩阵由它现算, 这里只同步特征
-            self._reset_matrices()
+                new_row.to_csv(csv_path, index=False)
+            if self._sim_res is None:
+                # Cluster Fin 未跑过: 相似度矩阵由它现算, 这里只同步特征
+                self._mat_loaded = True
+                self._mat_n = n
+                self._mark_dirty()
+                return True
+            # 新鳍与所有旧鳍的余弦相似度 (BLAS, O(i*d))
+            norms_old = np.linalg.norm(
+                self._feat_res[:i], axis=1, keepdims=True)
+            norms_old[norms_old == 0] = 1.0
+            norm_new = float(np.linalg.norm(f_new))
+            if norm_new == 0:
+                norm_new = 1.0
+            cross = np.dot(f_new / norm_new,
+                          (self._feat_res[:i] / norms_old).T
+                          ).reshape(-1).astype(np.float32)
+            s, c = self._sim_res, self._conn_res
+            s[i, :i] = cross
+            s[:i, i] = cross
+            s[i, i] = 1.0
+            c[i, :i] = cross
+            c[:i, i] = cross
+            c[i, i] = 1.0
+            # same-photo 置 0 (新鳍与同一原图的其它鳍)
+            new_name = str(self.fin_df["PhotoName"].iloc[-1])
+            same = np.flatnonzero(
+                self.fin_df["PhotoName"].to_numpy() == new_name)
+            if len(same) > 1:
+                s[i, same[:-1]] = 0.0
+                s[same[:-1], i] = 0.0
+                c[i, same[:-1]] = 0.0
+                c[same[:-1], i] = 0.0
+            # CONNECTION: same-track 置 1
+            if "TrackIDInShot" in self.fin_df.columns:
+                new_track = self.fin_df["TrackIDInShot"].iloc[-1]
+                new_shot = str(self.fin_df["ShotID"].iloc[-1])
+                if not pd.isna(new_track):
+                    mask = ((self.fin_df["ShotID"].astype(str) == new_shot) &
+                            (self.fin_df["TrackIDInShot"] == new_track)
+                            ).to_numpy().copy()
+                    mask[-1] = False
+                    idx = np.flatnonzero(mask)
+                    if len(idx):
+                        c[i, idx] = 1.0
+                        c[idx, i] = 1.0
+            self._mat_n = n
+            self._mat_loaded = True
+            self._mark_dirty()
             return True
-
-        # 计算新鳍与所有旧鳍的余弦相似度
-        norms_old = np.linalg.norm(old_features, axis=1, keepdims=True)
-        norms_old[norms_old == 0] = 1.0
-        norm_new = float(np.linalg.norm(f_new))
-        if norm_new == 0:
-            norm_new = 1.0
-        cross = np.dot(f_new / norm_new, (old_features / norms_old).T).reshape(-1)
-
-        M = N + 1
-        new_sim = np.eye(M, dtype=float)
-        new_sim[:N, :N] = old_sim
-        new_sim[N, :N] = cross
-        new_sim[:N, N] = cross
-
-        new_conn = np.eye(M, dtype=float)
-        if old_conn is not None:
-            new_conn[:N, :N] = old_conn
-        new_conn[N, :N] = cross
-        new_conn[:N, N] = cross
-
-        # same-photo 置 0 (新鳍与同一原图的其它鳍)
-        new_name = str(self.fin_df["PhotoName"].iloc[-1])
-        same_photo_mask = self.fin_df["PhotoName"].to_numpy() == new_name
-        same_photo_idx = np.flatnonzero(same_photo_mask)
-        if len(same_photo_idx) > 1:
-            new_sim[N, same_photo_idx[:-1]] = 0.0
-            new_sim[same_photo_idx[:-1], N] = 0.0
-            new_conn[N, same_photo_idx[:-1]] = 0.0
-            new_conn[same_photo_idx[:-1], N] = 0.0
-
-        # CONNECTION: same-track 置 1
-        if "TrackIDInShot" in self.fin_df.columns:
-            new_track = self.fin_df["TrackIDInShot"].iloc[-1]
-            new_shot = str(self.fin_df["ShotID"].iloc[-1])
-            if not pd.isna(new_track):
-                mask = ((self.fin_df["ShotID"].astype(str) == new_shot) &
-                        (self.fin_df["TrackIDInShot"] == new_track)).to_numpy().copy()
-                mask[-1] = False
-                idx = np.flatnonzero(mask)
-                if len(idx):
-                    new_conn[N, idx] = 1.0
-                    new_conn[idx, N] = 1.0
-
-        np.save(sim_file, new_sim)
-        np.save(conn_file, new_conn)
-        self._reset_matrices()
-        return True
 
     # ------------------------------------------------------------------
     # 拖拽改组: 只更新 dataframe 并写回 CSV, 不移动/重命名任何文件
@@ -2263,7 +2402,7 @@ class Dataset:
         idx_removed = np.flatnonzero(mask_arr)
         # 先按行置 0 (置 0 前鳍还挂着来源 FinID, 之后行变为 "0" 无法按 FinID 定位)
         if not hasattr(self, "_feat_lock"):
-            self._feat_lock = threading.Lock()
+            self._feat_lock = threading.RLock()
         with self._feat_lock:
             conn = self._ensure_matrices()
             if conn is not None:
@@ -2272,7 +2411,7 @@ class Dataset:
                     if len(idx_src):
                         conn[np.ix_(idx_removed, idx_src)] = 0
                         conn[np.ix_(idx_src, idx_removed)] = 0
-                np.save(os.path.join(self.meta_dir, "FIN_CONNECTION.npy"), conn)
+                self._mark_dirty()
         df.loc[mask, "FinID"] = "0"
         if "DolphinID" in df.columns:
             df.loc[mask, "DolphinID"] = pd.NA
@@ -2301,14 +2440,7 @@ class Dataset:
             return
         sim[np.ix_(ia, ib)] = 0
         sim[np.ix_(ib, ia)] = 0
-        conn_file = os.path.join(self.meta_dir, "FIN_CONNECTION.npy")
-        if os.path.isfile(conn_file):
-            #bdir = os.path.join(self.meta_dir, "backup")
-            #os.makedirs(bdir, exist_ok=True)
-            #shutil.copy2(conn_file, os.path.join(
-            #    bdir, "FIN_CONNECTION.npy." +
-            #    datetime.now().strftime("%Y%m%d-%H%M%S") + ".bak"))
-            np.save(conn_file, sim)
+        self._mark_dirty()
         self._invalidate_cache()
 
     def exclude_fin_id_pair(self, paths, cur_group):
