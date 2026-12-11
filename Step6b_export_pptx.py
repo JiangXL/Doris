@@ -103,29 +103,60 @@ def _add_finid_label(slide, x, y, fid):
 
 
 def _add_social_label(slide, x, y, label, cw):
-    """在格子左上角添加 SocialStructure 标签, 多组时各自着色。"""
+    """在格子左上角添加 SocialStructure 标签, 多组时各自着色;
+    标签过多时在格宽内换行 (每行一个段落, 紧密排列, 不溢出到邻格)。"""
     parts = [s.strip() for s in label.split(",") if s.strip()]
     if not parts:
         return
-    tb = slide.shapes.add_textbox(Inches(x + 0.03), Inches(y + 0.03),
-                                  Inches(max(cw * 0.8, 1.0)), Inches(0.25))
-    tf = tb.text_frame
-    tf.word_wrap = False
-    p = tf.paragraphs[0]
-    p.alignment = PP_ALIGN.LEFT
     font_size = Pt(min(12, max(8, cw * 4)))
-    for i, part in enumerate(parts):
-        run = p.add_run()
-        run.text = part
-        run.font.size = font_size
-        run.font.bold = True
-        run.font.color.rgb = RGBColor(*_social_color(part))
-        if i < len(parts) - 1:
+    font_pt = font_size.pt
+    # 文本框宽度贴合格子 (左右各 0.03 边距); 默认左右内边距各 0.1"
+    box_w = cw - 0.06
+    text_w = box_w - 0.2
+    # 估算每行可容纳的字符数: 平均字宽 ≈ 0.55em; word_wrap 兜底, 估不准
+    # 也只会提前换行, 不会横向溢出
+    char_w = 0.55 * font_pt / 72.0
+    per_line = max(1, int(text_w / char_w))
+    # 按估算宽度把标签打包成行; 单个超宽标签截断省略, 行尾不留逗号
+    lines = []
+    cur = []
+    cur_chars = 0
+    for part in parts:
+        if len(part) > per_line:
+            part = part[:per_line - 1] + "…"
+        need = len(part) + (2 if cur else 0)
+        if cur and cur_chars + need > per_line:
+            lines.append(cur)
+            cur = []
+            cur_chars = 0
+            need = len(part)
+        cur.append(part)
+        cur_chars += need
+    if cur:
+        lines.append(cur)
+    line_h = font_pt * 1.2 / 72.0  # 行高 (英寸)
+    tb = slide.shapes.add_textbox(Inches(x + 0.03), Inches(y + 0.03),
+                                  Inches(box_w), Inches(len(lines) * line_h + 0.1))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    for li, line in enumerate(lines):
+        p = tf.paragraphs[0] if li == 0 else tf.add_paragraph()
+        p.alignment = PP_ALIGN.LEFT
+        p.line_spacing = 1.0
+        p.space_before = Pt(0)
+        p.space_after = Pt(0)
+        for i, part in enumerate(line):
             run = p.add_run()
-            run.text = ", "
+            run.text = part
             run.font.size = font_size
             run.font.bold = True
-            run.font.color.rgb = RGBColor(255, 255, 255)
+            run.font.color.rgb = RGBColor(*_social_color(part))
+            if i < len(line) - 1:
+                run = p.add_run()
+                run.text = ", "
+                run.font.size = font_size
+                run.font.bold = True
+                run.font.color.rgb = RGBColor(255, 255, 255)
 
 
 def _crop_to_ratio(path, ratio):

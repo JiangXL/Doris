@@ -15,7 +15,8 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtGui import (
     QPixmap, QIcon, QImage, QImageReader, QImageIOHandler, QPainter,
-    QBrush, QColor, QDrag, QPen, QPalette, QKeySequence, QFont, QShortcut,
+    QBrush, QColor, QDrag, QPen, QPalette, QKeySequence, QFont, QFontMetrics,
+    QShortcut,
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QMimeData, QPoint, QPointF, QRect, QRectF, QTimer, QEvent
 
@@ -415,22 +416,53 @@ class ThumbOverlayDelegate(QStyledItemDelegate):
         for i, fid in enumerate((dl_fid, dr_fid)):
             if fid is not None:
                 painter.drawText(x0 + 6, y0 + i * cell + cell - 8, str(fid))
-        # SocialStructure 标签: 左上角, 每个组用自己的颜色
+        # SocialStructure 标签: 左上角, 每个组用自己的颜色;
+        # 标签过多时在格宽内换行, 超过行数上限时末行追加 "+K" (完整列表在 tooltip)
         social = getattr(grid, "_social", {}).get(name, "")
         if social:
             f.setPixelSize(13)
             painter.setFont(f)
             fm = painter.fontMetrics()
-            x, y = x0 + 6, y0 + 18
             parts = [s.strip() for s in social.split(",") if s.strip()]
-            for i, part in enumerate(parts):
-                painter.setPen(DolphinLoader._social_color(part))
-                painter.drawText(x, y, part)
-                x += fm.horizontalAdvance(part)
-                if i < len(parts) - 1:
+            max_w = icon_rect.width() - 12  # 左右各留 6px 边距
+            line_h = fm.height() + 2
+            sep_w = fm.horizontalAdvance(", ")
+            # 行数上限: 标签块不越过格中央的海豚编号
+            f16 = QFont(f)
+            f16.setPixelSize(16)
+            max_lines = max(1, (cell - 18 - QFontMetrics(f16).height()) // line_h)
+            # 先按格宽折行, 再截断到 max_lines 行, 统计被隐藏的标签数
+            lines, widths = [[]], [0]
+            for part in parts:
+                w = fm.horizontalAdvance(part)
+                if w > max_w:  # 单个标签超宽: 截断省略, 不溢出格
+                    part = fm.elidedText(part, Qt.TextElideMode.ElideMiddle, max_w)
+                    w = fm.horizontalAdvance(part)
+                sep = sep_w if widths[-1] else 0
+                if widths[-1] and widths[-1] + sep + w > max_w:
+                    lines.append([part])
+                    widths.append(w)
+                else:
+                    lines[-1].append(part)
+                    widths[-1] += sep + w
+            hidden = 0
+            if len(lines) > max_lines:
+                hidden = sum(len(line) for line in lines[max_lines:])
+                lines = lines[:max_lines]
+            for li, line in enumerate(lines):
+                y = y0 + 18 + li * line_h
+                x = x0 + 6
+                for i, part in enumerate(line):
+                    painter.setPen(DolphinLoader._social_color(part))
+                    painter.drawText(x, y, part)
+                    x += fm.horizontalAdvance(part)
+                    if i < len(line) - 1:
+                        painter.setPen(QColor(255, 255, 255))
+                        painter.drawText(x, y, ", ")
+                        x += sep_w
+                if li == len(lines) - 1 and hidden:
                     painter.setPen(QColor(255, 255, 255))
-                    painter.drawText(x, y, ", ")
-                    x += fm.horizontalAdvance(", ")
+                    painter.drawText(x + sep_w, y, "+%d" % hidden)
         # 海豚编号: 居中叠在上下背鳍之间
         f.setPixelSize(16)
         painter.setFont(f)

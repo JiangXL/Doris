@@ -130,6 +130,8 @@ class DolphinTab(QListWidget):
         for name, dl_fid, dr_fid, dl, dr in dolphins:
             item = QListWidgetItem()  # 名称由合成图画在上下鳍之间, 不再用顶部条
             item.setData(Qt.ItemDataRole.UserRole, (name, dl_fid, dr_fid, dl, dr))
+            # NN 标签完整列表 (绘制时行数截断显示 "+K", 悬停可看全部)
+            item.setToolTip(social.get(name, ""))
             # 创建时给定尺寸, 否则图标加载后视图不重排
             item.setSizeHint(QSize(THUMB_SIZE + 16, cell * 2 + 16))
             self.addItem(item)
