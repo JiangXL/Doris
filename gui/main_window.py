@@ -343,7 +343,8 @@ class MainWindow(QMainWindow):
         #    (须排在 Dolphin 页后, ds.dolphins() 已分配 DolphinID 列)
         tab_social = GroupedTab(mover=None, on_moved=self._refresh_tabs,
                                 box_editor=edit_box,
-                                labels=photo_labels)
+                                labels=photo_labels,
+                                group_type_setter=ds.set_group_shot_type)
         groups = ds.social()
         if groups:
             tab_social.set_groups(groups, ds.social_tooltips,

@@ -476,7 +476,8 @@ class GroupedTab(QWidget):
                  exclude=None, overview_provider=None, merger=None,
                  clear_mark=None, best_marker=None, best_in_fin_provider=None,
                  renamer=None, track_move_checkbox=False,
-                 shot_type_setter=None, shot_info_provider=None,
+                 shot_type_setter=None, group_type_setter=None,
+                 shot_info_provider=None,
                  box_editor=None, photo_type_setter=None, similar_mover=None,
                  empty_drop_handler=None, dolphin_assigner=None,
                  fin_id_remover=None, aspect_mover=None, parent=None,
@@ -510,6 +511,8 @@ class GroupedTab(QWidget):
         默认勾选; Review 模式下侧边拖放勾选时移动同 track, 未勾选时只移动选中图
         shot_type_setter: callable(shot_id, shot_type); 给定后顶栏出现 ShotType
         下拉框, 供 Continuous Shots 页为整组连拍设置类型
+        group_type_setter: callable(group_name, shot_type); 给定后侧边分组列表
+        右键菜单出现 "Set to MCP/SYNC/NN" (Subgroup 页改子组类型)
         shot_info_provider: callable(shot_id) -> dict; 给定后顶栏显示该 shot
         第一张图的 DateTime/FocusLength35mm/Distance 信息
         photo_type_setter: callable(paths, photo_type); 给定后原图查看窗口右键
@@ -547,6 +550,7 @@ class GroupedTab(QWidget):
         self._tri = False           # 三栏模式
         self._track_move_cb = None
         self._shot_type_setter = shot_type_setter
+        self._group_type_setter = group_type_setter
         self._shot_info_provider = shot_info_provider
         self._box_editor = box_editor
         self._photo_type_setter = photo_type_setter
@@ -628,7 +632,7 @@ class GroupedTab(QWidget):
                 top.addWidget(QLabel("ShotType:"))
                 self._shot_type_cb = QComboBox()
                 self._shot_type_cb.addItems(
-                    ["NOTE", "SEABIRD", "MISC", ""])
+                    ["MCP", "SYNC", "NN", "NOTE", "SEABIRD", "MISC", ""])
                 self._shot_type_cb.setMinimumWidth(90)
                 self._shot_type_cb.currentTextChanged.connect(
                     self._on_shot_type_changed)
@@ -661,7 +665,8 @@ class GroupedTab(QWidget):
             self.group_list.empty_area_dropped.connect(
                 lambda paths: self._on_empty_drop(
                     paths, use_track=self._use_track_for_exclude()))
-        if self._dolphin_assigner is not None:
+        if self._dolphin_assigner is not None \
+                or self._group_type_setter is not None:
             self.group_list.right_clicked.connect(self._on_group_menu)
         # 无 mover 的页不接受拖放
         self.group_list.setAcceptDrops(mover is not None)
@@ -1169,17 +1174,46 @@ class GroupedTab(QWidget):
             self._on_moved(self)
 
     def _on_group_menu(self, pos):
-        """Review 模式下右键侧边 FinID 列表: 弹出分配 DolphinID 菜单。"""
-        if self._dolphin_assigner is None or self._overview or self._best_only:
+        """右键侧边分组列表: 弹出组操作菜单 (分配 DolphinID / 设置 ShotType)。"""
+        if self._overview or self._best_only:
             return
         item = self.group_list.itemAt(self.group_list.mapFromGlobal(pos))
         if item is None:
             return
-        fin_id = item.data(Qt.ItemDataRole.UserRole)
+        menu = self._build_group_menu(item)
+        if menu is not None:
+            menu.exec(pos)
+
+    def _build_group_menu(self, item):
+        """组右键菜单: Assign DolphinID (有 dolphin_assigner 时) +
+        Set to MCP/SYNC/NN (有 group_type_setter 时); 均无返回 None。"""
+        if self._dolphin_assigner is None and self._group_type_setter is None:
+            return None
         menu = QMenu(self)
-        act = menu.addAction("Assign DolphinID")
-        act.triggered.connect(lambda: self._assign_dolphin_to_fin_id(fin_id))
-        menu.exec(pos)
+        if self._dolphin_assigner is not None:
+            fin_id = item.data(Qt.ItemDataRole.UserRole)
+            act = menu.addAction("Assign DolphinID")
+            act.triggered.connect(lambda: self._assign_dolphin_to_fin_id(fin_id))
+        if self._group_type_setter is not None:
+            group_name = item.data(Qt.ItemDataRole.UserRole)
+            for t in ("MCP", "SYNC", "NN"):
+                act = menu.addAction("Set to %s" % t)
+                act.triggered.connect(
+                    lambda _=False, t=t: self._set_group_type(group_name, t))
+        return menu
+
+    def _set_group_type(self, group_name, shot_type):
+        """右键 Set ShotType: 写子组全部 shot 的 ShotType (PHOTO_METAINFO);
+        组名随后由 social() 重命名重编号, 刷新所有 tab。"""
+        if self._group_type_setter is None:
+            return
+        try:
+            self._group_type_setter(group_name, shot_type)
+        except Exception as e:
+            QMessageBox.warning(self, "保存失败", str(e))
+            return
+        if self._on_moved is not None:
+            self._on_moved(self)  # 元数据已变, 刷新所有 tab
 
     def _assign_dolphin_to_fin_id(self, fin_id):
         """调用外部 dolphin_assigner 并刷新界面。"""

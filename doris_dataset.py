@@ -21,6 +21,19 @@ import numpy as np
 
 ASPECT_LABELS = {"DL": "LEFT", "DR": "RIGHT", "MISC": "MISC", "ND":"Not Dolphin"}
 
+# 子组 (SocialStructure) 命名按 ShotType 的前缀优先级: 组内混有
+# 多种类型时取优先级最高者; 无有效 ShotType 回退 NN 前缀
+SHOT_TYPE_PRIORITY = {"MCP": 0, "SYNC": 1, "NN": 2}
+
+
+def _sid_key(sid):
+    """ShotID 规范成字符串: 整数值 (含被读成浮点的 1.0) 变 '1', 用于跨表匹配。"""
+    try:
+        f = float(sid)
+    except (TypeError, ValueError):
+        return str(sid)
+    return str(int(f)) if f.is_integer() else str(f)
+
 # SIMILARITY/CONNECTION 矩阵的常驻与落盘 dtype: float16 (值域 [0,1],
 # 0/1 精确, 舍入 ~1e-3); 特征矩阵 FIN_DEEPFEATURES 保持 float32
 SIM_DT = np.float16
@@ -120,10 +133,33 @@ class Dataset:
             return
         if "ShotType" not in self.photo_df.columns:
             self.photo_df["ShotType"] = ""
-        mask = self.photo_df["ShotID"].astype(str) == str(shot_id)
+        mask = self.photo_df["ShotID"].map(_sid_key) == _sid_key(shot_id)
         if not mask.any():
             return
         self.photo_df.loc[mask, "ShotType"] = str(shot_type)
+        self._save_csv(self.photo_df, "PHOTO_METAINFO.csv")
+
+    def set_group_shot_type(self, group_name, shot_type):
+        """把子组 (SocialStructure 组名) 全部 shot 的 ShotType 设为 shot_type,
+        写回 PHOTO_METAINFO.csv; 子组名随后由 social() 按新类型重命名并重新编号。
+        按整 shot 生效 (子组前缀由 shot 的全部照片聚合), 而非只改组内照片。"""
+        self.social()  # 确保 FIN_METAINFO 的 SocialStructure 列与当前分组同步
+        df = self.fin_df
+        if df.empty or "SocialStructure" not in df.columns \
+                or "ShotID" not in df.columns:
+            return
+        mask = df["SocialStructure"].astype(str).str.strip() == str(group_name)
+        if not mask.any():
+            return
+        sids = set(df.loc[mask, "ShotID"].map(_sid_key))
+        if self.photo_df.empty or "ShotID" not in self.photo_df.columns:
+            return
+        shot_mask = self.photo_df["ShotID"].map(_sid_key).isin(sids)
+        if not shot_mask.any():
+            return
+        if "ShotType" not in self.photo_df.columns:
+            self.photo_df["ShotType"] = ""
+        self.photo_df.loc[shot_mask, "ShotType"] = str(shot_type)
         self._save_csv(self.photo_df, "PHOTO_METAINFO.csv")
 
     def set_photo_type(self, paths, photo_type):
@@ -149,7 +185,8 @@ class Dataset:
                 "distance": None, "shot_type": ""}
         if self.photo_df.empty or "ShotID" not in self.photo_df.columns:
             return info
-        sub = self.photo_df[self.photo_df["ShotID"].astype(str) == str(shot_id)]
+        sub = self.photo_df[self.photo_df["ShotID"].map(_sid_key)
+                            == _sid_key(shot_id)]
         if sub.empty:
             return info
         first = sub.iloc[0]
@@ -473,8 +510,9 @@ class Dataset:
         return mapping
 
     # 社会结构: 整组连拍 (按 ShotID) 内出现多于一个 DolphinID 的 shot, 若多个
-    #    shot 出现同一组 DolphinID (集合完全相同) 则并入同一 NN 组;
-    #    组名 NN001...; 组内只收同一张原图含多个 DolphinID 鳍的图;
+    #    shot 出现同一组 DolphinID (集合完全相同) 则并入同一组;
+    #    组名 <前缀>001, 前缀取组内 shot 的 ShotType (MCP>SYNC>NN 优先级,
+    #    无有效 ShotType 回退 NN); 组内只收同一张原图含多个 DolphinID 鳍的图;
     #    组名写回 PHOTO_METAINFO.csv & FIN_METAINFO.csv 的 SocialStructure 列
     #    (须在 ds.dolphins() 分配 DolphinID 列之后调用)
     def social(self):
@@ -496,6 +534,15 @@ class Dataset:
             except (TypeError, ValueError):
                 return float("inf")
 
+        # ShotID -> 该连拍照片中出现的有效 ShotType 集合 (组命名用)
+        shot_types = {}
+        if "ShotType" in self.photo_df.columns:
+            for sid, t in zip(self.photo_df["ShotID"],
+                              self.photo_df["ShotType"]):
+                t = "" if pd.isna(t) else str(t).strip()
+                if t in SHOT_TYPE_PRIORITY:
+                    shot_types.setdefault(_sid_key(sid), set()).add(t)
+
         # ShotID -> 整组连拍内出现的 DolphinID 集合 (只留多海豚的连拍)
         members = {}  # ShotID -> set(DolphinID)
         for sid, g in sub.groupby("ShotID"):
@@ -506,7 +553,7 @@ class Dataset:
             self._save_social({})
             self._cache[key] = {}
             return {}
-        # 同一 DolphinID 集合的多个连拍并入同一 NN 组
+        # 同一 DolphinID 集合的多个连拍并入同一组
         by_ids = {}  # frozenset(DolphinID) -> [ShotID]
         for sid, ids in members.items():
             by_ids.setdefault(frozenset(ids), []).append(sid)
@@ -518,7 +565,7 @@ class Dataset:
         groups = {}
         self.social_tooltips = {}
         img_group = {}  # PhotoName -> NN 组名
-        formed = []  # (DolphinID 集合, shot 列表, 组内原图)
+        formed = []  # (DolphinID 集合, shot 列表, 组内原图, ShotType 前缀)
         for ids, sids in sorted(by_ids.items(), key=group_key):
             # 组内仍只收同一张原图里含多个海豚 (>=2 个 DolphinID) 鳍的图
             multi = []
@@ -527,9 +574,21 @@ class Dataset:
                 per_img = g.groupby("PhotoName")["DolphinID"].nunique()
                 multi.extend(per_img[per_img >= 2].index)
             if multi:
-                formed.append((ids, sids, multi))
-        for n, (ids, sids, multi) in enumerate(formed, 1):
-            name = "NN%03d" % n
+                types = set()
+                for sid in sids:
+                    types |= shot_types.get(_sid_key(sid), set())
+                # 前缀取组内优先级最高的有效 ShotType (MCP>SYNC>NN), 无则 NN
+                prefix = min(types, key=lambda t: SHOT_TYPE_PRIORITY[t]) \
+                    if types else "NN"
+                formed.append((ids, sids, multi, prefix))
+        # 排序: ShotType 优先级 (MCP>SYNC>NN), 同类型内 DolphinID 数降序、
+        # 最小 ShotID 升序
+        formed.sort(key=lambda t: (SHOT_TYPE_PRIORITY[t[3]], -len(t[0]),
+                                   min(shot_num(s) for s in t[1])))
+        counters = {}  # prefix -> 已命名组数 (各前缀从 001 起编号)
+        for ids, sids, multi, prefix in formed:
+            n = counters[prefix] = counters.get(prefix, 0) + 1
+            name = "%s%03d" % (prefix, n)
             sid_disp = []
             for s in sorted(sids, key=shot_num):  # ShotID 常读成浮点, 显示整数
                 try:
