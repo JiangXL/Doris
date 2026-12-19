@@ -22,7 +22,7 @@ from .common import ImageGrid, make_top_bar, add_status_label, \
     notify_data_changed
 from resource_paths import resource_path
 
-DORIS_VERSION = "0.2.5"
+DORIS_VERSION = "0.2.6"
 
 
 class MainWindow(QMainWindow):
