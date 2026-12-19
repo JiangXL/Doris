@@ -876,8 +876,8 @@ class Dataset:
                                       num(item[0])))]
 
     def fin_id_shot_counts(self):
-        """[(label, dl_shots, dr_shots)]: 每个 FinID 在 DL/DR 上出现的
-        不同 shot 数, 按总数降序; 不含未分类 FinID。"""
+        """[(label, dl_shots, dr_shots, misc_shots)]: 每个 FinID 在
+        DL/DR/MISC 上出现的不同 shot 数, 按总数降序; 不含未分类 FinID。"""
         if self.fin_df.empty or "FinID" not in self.fin_df.columns \
                 or "ShotID" not in self.fin_df.columns \
                 or "Aspect" not in self.fin_df.columns:
@@ -886,8 +886,8 @@ class Dataset:
         df = df[df["FinID"] != "0"]
         counts = df.groupby(["FinID", "Aspect"])["ShotID"].nunique().unstack(
             fill_value=0)
-        counts = counts.reindex(columns=["DL", "DR"], fill_value=0)
-        counts["total"] = counts["DL"] + counts["DR"]
+        counts = counts.reindex(columns=["DL", "DR", "MISC"], fill_value=0)
+        counts["total"] = counts["DL"] + counts["DR"] + counts["MISC"]
         counts = counts.sort_values("total", ascending=False).drop(
             columns="total")
         def num(fid):
@@ -896,7 +896,7 @@ class Dataset:
                     else float(fid)
             except (TypeError, ValueError):
                 return float("inf")
-        return [(fid, int(row["DL"]), int(row["DR"]))
+        return [(fid, int(row["DL"]), int(row["DR"]), int(row["MISC"]))
                 for fid, row in sorted(counts.iterrows(),
                                        key=lambda item: (-item[1].sum(),
                                                          num(item[0])))]
@@ -915,21 +915,21 @@ class Dataset:
         return self.fin_df["Clearness"].dropna().astype(float).tolist()
 
     def dolphin_shot_counts(self):
-        """[(DolphinID, dl_shots, dr_shots)]: 每只海豚在 DL/DR 上出现的
-        不同 shot 数, 按 DL+DR 总数降序; 不含空海豚。"""
+        """[(DolphinID, dl_shots, dr_shots, misc_shots)]: 每只海豚在
+        DL/DR/MISC 上出现的不同 shot 数, 按 DL+DR+MISC 总数降序; 不含空海豚。"""
         if self.fin_df.empty or "DolphinID" not in self.fin_df.columns \
                 or "ShotID" not in self.fin_df.columns \
                 or "Aspect" not in self.fin_df.columns:
             return []
         df = self.fin_df.dropna(subset=["DolphinID", "ShotID", "Aspect"])
-        df = df[df["Aspect"].isin(["DL", "DR"])]
+        df = df[df["Aspect"].isin(["DL", "DR", "MISC"])]
         counts = df.groupby(["DolphinID", "Aspect"])["ShotID"].nunique().unstack(
             fill_value=0)
-        counts = counts.reindex(columns=["DL", "DR"], fill_value=0)
-        counts["total"] = counts["DL"] + counts["DR"]
+        counts = counts.reindex(columns=["DL", "DR", "MISC"], fill_value=0)
+        counts["total"] = counts["DL"] + counts["DR"] + counts["MISC"]
         counts = counts.sort_values("total", ascending=False).drop(
             columns="total")
-        return [(str(name), int(row["DL"]), int(row["DR"]))
+        return [(str(name), int(row["DL"]), int(row["DR"]), int(row["MISC"]))
                 for name, row in counts.iterrows()]
 
     def social_network_data(self):

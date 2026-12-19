@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """统计页: FinID 鳍图数 / FinID shot 数 / Clearness 分布 /
-部位占比饼图 / DolphinID shot 数 (DL/DR 分组)。"""
+部位占比饼图 / DolphinID shot 数 (DL/DR/MISC 分组)。"""
 
 import os
 import warnings
@@ -58,7 +58,7 @@ class _TightLayoutOnResize(QObject):
 
 class StatisticsTab(QWidget):
     """统计页: FinID 鳍图数 / FinID shot 数 / Clearness 分布 /
-    部位占比饼图 / DolphinID shot 数 (DL/DR 分组)。
+    部位占比饼图 / DolphinID shot 数 (DL/DR/MISC 分组)。
     数据经 show_stats(...) 传入; 可点击按钮保存整页概览图到 METAINFO。"""
 
     def __init__(self, parent=None):
@@ -197,7 +197,7 @@ class StatisticsTab(QWidget):
     def _bar(self, fig, counts, title):
         fig.clear()
         ax = fig.add_subplot(111)
-        if counts and len(counts[0]) == 3:
+        if counts and len(counts[0]) >= 3:
             if title == "Fin images per FinID":
                 self._draw_stacked_bar(
                     ax, counts, title,
@@ -229,31 +229,32 @@ class StatisticsTab(QWidget):
         fig.canvas.draw_idle()
 
     def _draw_stacked_bar(self, ax, counts, title, fontsize=5,
-                          series_labels=("DL", "DR"),
-                          series_colors=("#4C72B0", "#DD8452"),
+                          series_labels=("DL", "DR", "MISC"),
+                          series_colors=("#4C72B0", "#DD8452", "#C44E52"),
                           ylabel="count"):
-        """counts: [(label, val1, val2), ...]; 系列1 在下, 系列2 在上堆叠。"""
+        """counts: [(label, v1, v2, ...), ...]; 按系列顺序自下而上堆叠。
+        系列数由数据行长度决定, 标签/颜色取自参数 (缺省 DL/DR/MISC)。"""
         if counts:
-            labels = [k for k, _, _ in counts]
-            vals1 = [v1 for _, v1, _ in counts]
-            vals2 = [v2 for _, _, v2 in counts]
+            labels = [row[0] for row in counts]
+            n_series = len(counts[0]) - 1
             x = np.arange(len(labels))
             width = 0.6
-            ax.bar(x, vals1, width, label=series_labels[0],
-                   color=series_colors[0])
-            ax.bar(x, vals2, width, bottom=vals1, label=series_labels[1],
-                   color=series_colors[1])
+            bottom = np.zeros(len(labels))
+            for j in range(n_series):
+                vals = [row[j + 1] for row in counts]
+                lab = series_labels[j] if j < len(series_labels) \
+                    else "series %d" % (j + 1)
+                col = series_colors[j] if j < len(series_colors) else None
+                ax.bar(x, vals, width, bottom=bottom, label=lab, color=col)
+                for i, v in enumerate(vals):
+                    if v:
+                        ax.text(i, bottom[i] + v / 2, str(v), ha="center",
+                                va="center", fontsize=max(4, fontsize - 1),
+                                color="white")
+                bottom = bottom + np.asarray(vals, dtype=float)
             ax.set_xticks(x)
             ax.set_xticklabels(labels, rotation=90, fontsize=fontsize)
             ax.legend(loc="upper right", fontsize=max(6, fontsize - 1))
-            for i, (v1, v2) in enumerate(zip(vals1, vals2)):
-                if v1:
-                    ax.text(i, v1 / 2, str(v1), ha="center", va="center",
-                            fontsize=max(4, fontsize - 1), color="white")
-                if v2:
-                    ax.text(i, v1 + v2 / 2, str(v2), ha="center",
-                            va="center", fontsize=max(4, fontsize - 1),
-                            color="white")
         ax.set_title(title)
         ax.set_ylabel(ylabel)
         ax.margins(y=0.15)
@@ -402,7 +403,7 @@ class StatisticsTab(QWidget):
             pairs = sorted(aspect_counts, key=lambda kv: kv[1], reverse=True)
             values = [v for _, v in pairs]
             total = float(sum(values))
-            colors = ["#4C72B0", "#DD8452", "#55A868", "#C44E52"]
+            colors = ["#4C72B0", "#DD8452", "#C44E52", "#55A868"]
             left = 0.0
             seg_colors = []
             for i, (lab, v) in enumerate(pairs):
