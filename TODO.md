@@ -46,7 +46,7 @@
 
 11/23, 柳佳蓉
 1. 记住全屏窗口的大小 [x]
-2. 修复 ShotType, PhotoType 的导入类型错误，或者类型检查
+2. 修复 ShotType, PhotoType 的导入类型错误，或者类型检查[x]
 3. 设计 Fin0 的候选捕捞框 [x]
 4. 新建背鳍后，直接赋予FinID? 不提取 deepfeature. 直接修改或指定背鳍的 ID?[x]
 5. 统一全屏窗口的标签样式。[x]
@@ -59,7 +59,7 @@
 2. move the border label away from fin image
 3. the filter of FinID display at FinID tab?
 
-error check: the finid with different aspect, 
+error check: the finid with different aspect, the multiple same FinID in same photo, whether dolphin contain FinID0 
 [] FinID/DolphinID relationship check
 [] the dolphin count doesn't update on match and review mode, as well as the FinID/Dph in full-viewer
 [x] directly assign finid in fullviewer
@@ -71,3 +71,9 @@ error check: the finid with different aspect,
 [] 1. after update fin box in FinID tag full viwer, the FinID Review Mode don't respond to the right click menu
 2. don't work. ONly work after the aspect was change in Aspect Tab
 [] update subgroup every time fin_df change
+[x] orignal photo cache: photo thumb, photo full-viewer. Does cache jpeg still need to decode?
+[x] put add fin metainfo saving in background?
+[x] set shottype(NN, SYNC, MCP) in Continue shoot, then sort in Subgroup
+[] preload with pre-defined image size
+[] break the track if there are different FinID
+[] NN label don't update after user update ShotType 

@@ -557,7 +557,6 @@ def run_cli():
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     root = args[0] if args else "."
     start_index = 1
-    print("args:", args)
     if len(args) == 2:
         print(args[1])
         start_index = int(args[1]) 

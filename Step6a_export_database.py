@@ -192,9 +192,9 @@ class DatabaseExporter:
 
     def export(self):
         self._create_empty_folder()
+        self.export_best_images()
         self.export_dolphin_images()
         self.export_low_quality_images()
-        self.export_best_images()
         self.export_social_structure()
         self.export_NOTE_MISC_OTHERS()
 
