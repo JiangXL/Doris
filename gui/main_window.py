@@ -844,6 +844,7 @@ class MainWindow(QMainWindow):
         切换标签页时再由 _on_tab_changed 重建。"""
         ds = self.ds
         dolphins = ds.dolphins()
+        ds.social() # update subgroup
         social_map = ds.dolphin_social_map()
         self._update_dolphin_count()
         for title, tab, fn in self._group_tabs:
