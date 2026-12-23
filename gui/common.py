@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import hashlib
+from collections import OrderedDict
 
 from PyQt6.QtWidgets import (
     QApplication, QListWidget, QListWidgetItem, QLabel, QVBoxLayout, QDialog,
@@ -236,20 +237,16 @@ class ThumbLoader(QThread):
                     QImageIOHandler.Transformation.TransformationFlipAndRotate90 |
                     QImageIOHandler.Transformation.TransformationMirrorAndRotate90):
             sz.transpose()
+        if self._is_fin_image(p):
+            # 鳍图裁剪: 只全分辨率解码, 不做 QImage.scaled 预缩 (其平滑滤波会丢
+            # 高频细节); 由 delegate 直接从全分辨率 QImage 单次平滑绘制。
+            img = reader.read()
+            return img, stored_w, stored_h
+        # 原图 (可能 8K+): 走 setScaledSize 快速 DCT 缩放解码;
         # setScaledSize 不保持宽高比, 需按原始尺寸(含 EXIF 旋转)手动算目标尺寸
         sz.scale(self._thumb_size, self._thumb_size, Qt.AspectRatioMode.KeepAspectRatio)
-        if self._is_fin_image(p):
-            # 鳍图裁剪: 全分辨率解码 + 平滑缩小 (与大图查看器同源同质量)。
-            # setScaledSize 会触发 libjpeg DCT 缩放解码 (丢高频细节), 同样的
-            # 显示尺寸下比查看器糊; 鳍图相对原图小, 全解码代价可接受。
-            img = reader.read()
-            if not img.isNull() and img.size() != sz:
-                img = img.scaled(sz, Qt.AspectRatioMode.IgnoreAspectRatio,
-                                 Qt.TransformationMode.SmoothTransformation)
-        else:
-            # 原图 (可能 8K+): 走 setScaledSize 快速 DCT 缩放解码
-            reader.setScaledSize(sz)
-            img = reader.read()
+        reader.setScaledSize(sz)
+        img = reader.read()
         if not img.isNull() and use_cache:
             try:
                 os.makedirs(self._cache_dir, exist_ok=True)
@@ -343,8 +340,75 @@ class DolphinLoader(ThumbLoader):
         return out
 
 
+def aspect_fit_rect(rect, w, h):
+    """w×h 图像等比放进 rect 并居中的绘制矩形 (QRectF)。"""
+    if w <= 0 or h <= 0 or rect.width() <= 0 or rect.height() <= 0:
+        return QRectF(rect)
+    s = min(rect.width() / w, rect.height() / h)
+    tw, th = w * s, h * s
+    return QRectF(rect.x() + (rect.width() - tw) / 2,
+                  rect.y() + (rect.height() - th) / 2, tw, th)
+
+
+def source_crop_rect(img, target_w, target_h):
+    """img 中匹配 target_w/target_h 宽高比的居中源裁剪矩形 (不缩放、不拉伸)。"""
+    w, h = img.width(), img.height()
+    if w <= 0 or h <= 0 or target_w <= 0 or target_h <= 0:
+        return QRectF()
+    tr = target_w / target_h
+    if w / h > tr:
+        cw = h * tr
+        return QRectF((w - cw) / 2.0, 0.0, cw, float(h))
+    ch = w / tr
+    return QRectF(0.0, (h - ch) / 2.0, float(w), ch)
+
+
+def draw_cropped_image(painter, target_rect, img):
+    """居中裁到目标宽高比并单次平滑绘制 img 到 target_rect (全分辨率源)。"""
+    if img is None or img.isNull():
+        return
+    src = source_crop_rect(img, target_rect.width(), target_rect.height())
+    if src.isNull():
+        return
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    painter.drawImage(target_rect, img, src)
+    painter.restore()
+
+
+def draw_pair_images(painter, icon_rect, dl_img, dr_img):
+    """把 DL/DR 鳍图全分辨率源分别居中裁剪绘制进 icon_rect 的上下半格。"""
+    half_h = icon_rect.height() / 2.0
+    for i, img in enumerate((dl_img, dr_img)):
+        dst = QRectF(icon_rect.x(), icon_rect.y() + i * half_h,
+                     icon_rect.width(), half_h)
+        draw_cropped_image(painter, dst, img)
+
+
+def make_placeholder_icon(icon_size, dpr):
+    """生成逻辑尺寸等于 icon_size 的透明占位 QIcon (像素尺寸为 icon_size×dpr)。"""
+    dpr = max(dpr or 1.0, 0.01)
+    pm = QPixmap(QSize(max(1, int(round(icon_size.width() * dpr))),
+                       max(1, int(round(icon_size.height() * dpr)))))
+    pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(dpr)
+    return QIcon(pm)
+
+
+def get_placeholder_icon(widget):
+    """widget 共享的透明占位图标; iconSize 或 dpr 变化时自动重建。"""
+    dpr = widget.devicePixelRatio() or 1.0
+    key = (widget.iconSize(), round(dpr, 4))
+    if getattr(widget, "_placeholder_key", None) != key:
+        widget._placeholder_icon = make_placeholder_icon(widget.iconSize(), dpr)
+        widget._placeholder_key = key
+    return widget._placeholder_icon
+
+
 class ThumbOverlayDelegate(QStyledItemDelegate):
-    """文件名叠加在缩略图顶部(半透明底条), 而不是默认的图标下方。"""
+    """文件名叠加在缩略图顶部(半透明底条), 而不是默认的图标下方。
+    若控件在 _full_images 提供全分辨率 QImage (鳍图) 或在 _full_pairs 提供
+    (DL, DR) 全分辨率图对 (海豚配对格), 直接单次平滑绘制, 不经 QIcon 二次缩放。"""
 
     BAR_COLOR = QColor(0, 0, 0, 140)
 
@@ -361,8 +425,39 @@ class ThumbOverlayDelegate(QStyledItemDelegate):
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         icon_rect = style.subElementRect(
             QStyle.SubElement.SE_ItemViewItemDecoration, opt, opt.widget)
-        if not icon_rect.isValid():
-            icon_rect = opt.rect
+        if not icon_rect.isValid() or icon_rect.isNull():
+            dsize = opt.decorationSize
+            if not dsize.isValid() or dsize.isNull():
+                dsize = opt.widget.iconSize() if hasattr(opt.widget, "iconSize") \
+                    else QSize(opt.rect.width(), opt.rect.height())
+            icon_rect = aspect_fit_rect(QRectF(opt.rect),
+                                        dsize.width(), dsize.height()).toRect()
+        data = index.data(Qt.ItemDataRole.UserRole)
+        if isinstance(data, tuple) and hasattr(opt.widget, "_full_pairs"):
+            # 海豚配对格: 灰底 + 全分辨率 DL/DR 单次绘制进上下半格
+            pair = opt.widget._full_pairs.get(data[0])
+            painter.save()
+            painter.fillRect(icon_rect, QColor(100, 100, 100))
+            painter.restore()
+            if pair is not None:
+                draw_pair_images(painter, icon_rect, pair[0], pair[1])
+            self._finish_item_paint(painter, opt, index, icon_rect, text, selected)
+            return
+        full_images = getattr(opt.widget, "_full_images", None)
+        full_img = full_images.get(data) if full_images else None
+        image_target = None
+        if full_img is not None and not full_img.isNull():
+            image_target = aspect_fit_rect(QRectF(icon_rect),
+                                           full_img.width(), full_img.height())
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(image_target, full_img, QRectF(full_img.rect()))
+            painter.restore()
+        self._finish_item_paint(painter, opt, index, icon_rect, text, selected,
+                                image_target)
+
+    def _finish_item_paint(self, painter, opt, index, icon_rect, text, selected,
+                           image_target=None):
         painter.save()
         if selected:  # 选中: 图标描边 + 轻微染色
             hl = opt.palette.color(QPalette.ColorRole.Highlight)
@@ -375,7 +470,7 @@ class ThumbOverlayDelegate(QStyledItemDelegate):
         if best_set and index.data(Qt.ItemDataRole.UserRole) in best_set:
             painter.setPen(QPen(QColor(255, 0, 0), 3))
             painter.drawRect(icon_rect.adjusted(3, 3, -3, -3))
-        self._paint_overlays(painter, opt, index, icon_rect)
+        self._paint_overlays(painter, opt, index, icon_rect, image_target)
         if text:
             painter.setFont(opt.font)
             bar_h = opt.fontMetrics.height() + 6
@@ -389,9 +484,9 @@ class ThumbOverlayDelegate(QStyledItemDelegate):
                              Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
         painter.restore()
 
-    def _paint_overlays(self, painter, opt, index, icon_rect):
+    def _paint_overlays(self, painter, opt, index, icon_rect, image_target=None):
         """在图标上实时叠加鳍框/标签 (缩略图本身保持干净)。
-        普通网格: 按 _orig_dims 把框坐标映射进等比缩放后的图标区域;
+        普通网格: 按 _orig_dims (或直接给定的 image_target) 映射进等比缩放后的图像区域;
         海豚页: 画名称/DL/DR FinID/彩色社交标签 (数据在条目和 _social)。"""
         grid = opt.widget
         if grid is None:
@@ -401,13 +496,15 @@ class ThumbOverlayDelegate(QStyledItemDelegate):
             self._paint_dolphin(painter, icon_rect, grid, data)
         elif isinstance(data, str):
             dims = getattr(grid, "_orig_dims", {}).get(data)
-            if not dims:
+            if image_target is not None:
+                target = QRectF(image_target)
+                ow, oh = dims if dims else (int(round(target.width())),
+                                            int(round(target.height())))
+            elif dims:
+                ow, oh = dims
+                target = aspect_fit_rect(QRectF(icon_rect), ow, oh)
+            else:
                 return
-            ow, oh = dims
-            # 原图等比缩放进图标区域并居中 (QRectF 无 scaled, 手动算)
-            scale = min(icon_rect.width() / ow, icon_rect.height() / oh)
-            target = QRectF(0, 0, ow * scale, oh * scale)
-            target.moveCenter(QRectF(icon_rect).center())
             boxes = getattr(grid, "_boxes", {}).get(data)
             if boxes:
                 _paint_boxes(painter, target, boxes, ow, oh, brief=True)
@@ -524,6 +621,7 @@ class ImageGrid(QListWidget):
         self._labels = {}
         self._loaded = set()    # 已加载缩略图的路径
         self._pending = set()   # 已派发给加载线程、尚未完成的路径
+        self._full_images = OrderedDict()  # 鳍图 path -> 全分辨率 QImage (只缓存可视窗口)
         self._orig_dims = {}    # path -> (原图宽, 原图高), delegate 画框用
         self._cache_dir = None
         self._full_open_exclude = None
@@ -570,9 +668,13 @@ class ImageGrid(QListWidget):
         """强制重新加载指定路径的缩略图 (框坐标更新后调用)。"""
         self._loaded.discard(path)
         self._pending.discard(path)
+        self._full_images.pop(path, None)
         item = self._items.get(path)
         if item is not None:
-            item.setIcon(QIcon())
+            if ThumbLoader._is_fin_image(path):
+                item.setIcon(get_placeholder_icon(self))
+            else:
+                item.setIcon(QIcon())
         self._load_visible()
 
     def repaint_path(self, path):
@@ -662,9 +764,15 @@ class ImageGrid(QListWidget):
         drag.setHotSpot(QPoint(pm.width() // 2, pm.height() // 2))  # 光标位于图像中心
         drag.exec(Qt.DropAction.MoveAction)
 
-    @staticmethod
-    def _drag_pixmap(items):
-        base = items[0].icon().pixmap(96, 96)
+    def _drag_pixmap(self, items):
+        path = items[0].data(Qt.ItemDataRole.UserRole)
+        full_img = self._full_images.get(path)
+        if full_img is not None and not full_img.isNull():
+            base = QPixmap.fromImage(full_img.scaled(
+                96, 96, Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation))
+        else:
+            base = items[0].icon().pixmap(96, 96)
         if base.isNull():
             # 缩略图尚未加载时直接从文件读一张小的
             reader = QImageReader(items[0].data(Qt.ItemDataRole.UserRole))
@@ -706,11 +814,15 @@ class ImageGrid(QListWidget):
         self._items = {}
         self._loaded = set()
         self._pending = set()
+        self._full_images.clear()
+        ph_icon = get_placeholder_icon(self)
         for p in paths:
             # 文件名由 delegate 叠加在缩略图顶部(过长时中间省略), 无需换行处理
             item = QListWidgetItem(os.path.basename(p))
             item.setData(Qt.ItemDataRole.UserRole, p)
             item.setToolTip(p)
+            if ThumbLoader._is_fin_image(p):
+                item.setIcon(ph_icon)
             # 必须在创建时给定尺寸, 否则视图按纯文字布局后图标加载不重排, 图像被裁
             item.setSizeHint(QSize(THUMB_SIZE + 16, THUMB_SIZE + 16))
             self.addItem(item)
@@ -751,9 +863,37 @@ class ImageGrid(QListWidget):
                     out.append(p)
         return out
 
+    def _prefetch_keys(self):
+        """当前可视区域(上下各预取一屏)覆盖的路径集合。"""
+        rect = self.viewport().rect()
+        rect.adjust(0, -rect.height(), 0, rect.height())
+        keep = set()
+        for i in range(self.count()):
+            item = self.item(i)
+            if self.visualItemRect(item).intersects(rect):
+                keep.add(item.data(Qt.ItemDataRole.UserRole))
+        return keep
+
+    def _prune_full_images(self):
+        """淘汰预取窗口外的全分辨率鳍图 (不可见的淘汰项滚回时由懒加载重新加载)。"""
+        if not self._full_images:
+            return
+        keep = self._prefetch_keys()
+        for p in list(self._full_images.keys()):
+            if p in keep:
+                self._full_images.move_to_end(p)
+        ph_icon = get_placeholder_icon(self)
+        for p in [p for p in self._full_images if p not in keep]:
+            self._full_images.pop(p, None)
+            self._loaded.discard(p)
+            item = self._items.get(p)
+            if item is not None:
+                item.setIcon(ph_icon)
+
     def _load_visible(self):
         if not self.isVisible():
             return  # 未显示的 tab 不加载, showEvent 时再触发
+        self._prune_full_images()
         need = set(self._visible_paths())
         if not need:
             return
@@ -794,10 +934,17 @@ class ImageGrid(QListWidget):
     def _set_thumb(self, path, img, ow, oh):
         self._pending.discard(path)
         self._loaded.add(path)
-        self._orig_dims[path] = (ow, oh)
         item = self._items.get(path)
-        if item is not None:
-            item.setIcon(QIcon(QPixmap.fromImage(img)))
+        if ThumbLoader._is_fin_image(path):
+            self._full_images[path] = img
+            self._full_images.move_to_end(path)
+            self._orig_dims[path] = (img.width(), img.height())
+            if item is not None:
+                item.setIcon(get_placeholder_icon(self))
+        else:
+            self._orig_dims[path] = (ow, oh)
+            if item is not None:
+                item.setIcon(QIcon(QPixmap.fromImage(img)))
 
     def _open_full(self, item):
         paths = [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count())]

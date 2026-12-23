@@ -13,16 +13,17 @@ from PyQt6.QtWidgets import (
     QMessageBox, QDialog,
 )
 from PyQt6.QtGui import (
-    QPixmap, QIcon, QImageReader, QPainter, QColor, QPen, QDrag, QFont,
+    QPixmap, QIcon, QImage, QImageReader, QPainter, QColor, QPen, QDrag, QFont,
     QKeySequence, QShortcut,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QSize, QMimeData, QPoint, QRect, QRectF
 
 from .common import (
-    ImageGrid, DolphinLoader, ThumbOverlayDelegate, ZoomableView,
+    ImageGrid, ThumbOverlayDelegate, ZoomableView,
     open_image_viewer, open_fin_viewer, open_orig_viewer,
     MIME_PATHS, THUMB_SIZE, FIN_CELL_H,
-    BOX_COLORS, ThumbLoader
+    BOX_COLORS, ThumbLoader, get_placeholder_icon,
+    draw_pair_images, draw_cropped_image
 )
 
 
@@ -64,11 +65,30 @@ def _side_browse_set(fin_lister, name, cls, current):
         return paths
     return [current] if current else []
 
+class DolphinPairLoader(ThumbLoader):
+    """后台解码单只海豚的 DL/DR 全分辨率鳍图 (不预缩, 不写磁盘缓存)。
+    self._paths 元素为 (name, dl_path, dr_path); 缺侧给 null QImage。"""
+
+    pair_loaded = pyqtSignal(str, QImage, QImage)
+
+    def run(self):
+        for name, dl, dr in self._paths:
+            if self._stop:
+                break
+            try:
+                dl_img = QImageReader(dl).read() if dl else QImage()
+                dr_img = QImageReader(dr).read() if dr else QImage()
+            except Exception:
+                continue
+            self.pair_loaded.emit(name, dl_img, dr_img)
+
+
 class DolphinTab(QListWidget):
     """海豚配对页: 每只海豚占一格, 上=DL 鳍图, 下=DR 鳍图, 标题 Dphxxx。
     初始所有 DL FinID 放在上格; DR 按与 DL 的最高相似度自动配对。
     下格 (DR) 可拖到其它海豚格: 双方都有 DR 时互换, 目标无 DR 时移动。
-    双击鳍图 (上半格 DL / 下半格 DR) 打开大图查看窗口。"""
+    双击鳍图 (上半格 DL / 下半格 DR) 打开大图查看窗口。
+    图像全量预解码并常驻全分辨率缓存, delegate 单次平滑绘制。"""
 
     dr_swapped = pyqtSignal(str, str)  # (源 Dph 名, 目标 Dph 名)
     dr_dropped_on_empty = pyqtSignal(str)  # 源 Dph 名
@@ -108,6 +128,8 @@ class DolphinTab(QListWidget):
         self.viewport().setAcceptDrops(True)
         self._loaders = []
         self._items = {}
+        self._full_pairs = {}   # name -> (dl_img, dr_img) 全分辨率 QImage (全量常驻缓存)
+        self._pair_jobs = {}    # name -> (dl_path, dr_path), 用于刷新时复用未变化缓存
         self._press_top = False     # 按下位置是否在 DL (上) 格
         self._press_bottom = False  # 按下位置是否在 DR (下) 格
         self._dolphin_order = []
@@ -117,43 +139,45 @@ class DolphinTab(QListWidget):
     def show_dolphins(self, dolphins, social=None):
         """dolphins: [(name, dl_fid, dr_fid, dl_path, dr_path)];
         social: {DolphinID: SocialStructure 标签}; 显示在每个海豚格左上角。
-        后台分片加载合成缩略图。"""
+        进入页面即后台并行预解码全部 DL/DR 全分辨率鳍图并常驻缓存 (不懒加载/不淘汰),
+        由 delegate 单次平滑绘制; 刷新时路径未变的配对直接复用已解码缓存。"""
         self._dolphin_order = [d[0] for d in dolphins]
         self._dolphin_data = {d[0]: d for d in dolphins}
         self._social = social or {}
         self.count_changed.emit(len(dolphins))
         self._stop_loaders()
+        old_pairs = self._full_pairs
+        old_jobs = self._pair_jobs
         self.clear()
         self._items = {}
+        self._full_pairs = {}
+        self._pair_jobs = {}
         cell = FIN_CELL_H
         social = self._social
+        ph_icon = get_placeholder_icon(self)
+        pending_jobs = []
         for name, dl_fid, dr_fid, dl, dr in dolphins:
-            item = QListWidgetItem()  # 名称由合成图画在上下鳍之间, 不再用顶部条
+            item = QListWidgetItem()  # 名称由 delegate 画在上下鳍之间, 不用顶部条
             item.setData(Qt.ItemDataRole.UserRole, (name, dl_fid, dr_fid, dl, dr))
             # NN 标签完整列表 (绘制时行数截断显示 "+K", 悬停可看全部)
             item.setToolTip(social.get(name, ""))
+            item.setIcon(ph_icon)
             # 创建时给定尺寸, 否则图标加载后视图不重排
             item.setSizeHint(QSize(THUMB_SIZE + 16, cell * 2 + 16))
             self.addItem(item)
             self._items[name] = item
-        if not dolphins:
-            return
-        allp = [p for d in dolphins for p in (d[3], d[4]) if p]
-        try:
-            cache_dir = os.path.join(os.path.commonpath(allp),
-                                     ".doris_thumbs") if allp else None
-        except ValueError:
-            cache_dir = None
-        # (name, dl_fid, dr_fid, dl_path, dr_path, social_label)
-        jobs = [(d[0], d[1], d[2], d[3], d[4], social.get(d[0], ""))
-                for d in dolphins]
-        n = min(8, os.cpu_count() or 4, len(jobs))
-        for k in range(n):
-            loader = DolphinLoader(jobs[k::n], cache_dir=cache_dir,
-                                  dpr=self.devicePixelRatio())
-            loader.loaded.connect(self._set_thumb)
-            loader.start()
-            self._loaders.append(loader)
+            self._pair_jobs[name] = (dl, dr)
+            if old_jobs.get(name) == (dl, dr) and name in old_pairs:
+                self._full_pairs[name] = old_pairs[name]
+            else:
+                pending_jobs.append((name, dl, dr))
+        if pending_jobs:
+            n = min(8, os.cpu_count() or 4, len(pending_jobs))
+            for k in range(n):
+                loader = DolphinPairLoader(pending_jobs[k::n])
+                loader.pair_loaded.connect(self._set_pair)
+                loader.start()
+                self._loaders.append(loader)
 
     def current_order(self):
         """Return the current display order of DolphinIDs."""
@@ -161,15 +185,20 @@ class DolphinTab(QListWidget):
 
     def _stop_loaders(self):
         for l in self._loaders:
+            try:
+                l.pair_loaded.disconnect(self._set_pair)
+            except TypeError:
+                pass
             l.stop()
         for l in self._loaders:
             l.wait()
         self._loaders = []
 
-    def _set_thumb(self, name, img):
+    def _set_pair(self, name, dl_img, dr_img):
+        self._full_pairs[name] = (dl_img, dr_img)
         item = self._items.get(name)
         if item is not None:
-            item.setIcon(QIcon(QPixmap.fromImage(img)))
+            item.setIcon(get_placeholder_icon(self))
 
     # -- DR 格拖拽交换 -------------------------------------------------------
     def _cell_side(self, event):
@@ -221,6 +250,28 @@ class DolphinTab(QListWidget):
             self._open_fin_side(name, cls, path)
         super().mouseDoubleClickEvent(event)
 
+    def _drag_preview(self, name, dr_only=False):
+        """拖拽预览图: 从 _full_pairs 全分辨率缓存平滑缩小 (不依赖 QIcon)。"""
+        pair = self._full_pairs.get(name)
+        if pair is None:
+            pm = QPixmap(96, 64 if dr_only else 128)
+            pm.fill(Qt.GlobalColor.lightGray)
+            return pm
+        w, cell = THUMB_SIZE, FIN_CELL_H
+        if dr_only:
+            out = QImage(w, cell, QImage.Format.Format_RGB32)
+            out.fill(QColor(100, 100, 100))
+            p = QPainter(out)
+            draw_cropped_image(p, QRectF(0, 0, w, cell), pair[1])
+            p.end()
+        else:
+            out = QImage(w, cell * 2, QImage.Format.Format_RGB32)
+            out.fill(QColor(100, 100, 100))
+            p = QPainter(out)
+            draw_pair_images(p, QRectF(0, 0, w, cell * 2), pair[0], pair[1])
+            p.end()
+        return QPixmap.fromImage(out)
+
     def startDrag(self, actions):
         """上半格 (DL) 拖拽用于重排海豚格, 下半格 (DR) 拖拽用于交换/移动 DR 鳍。"""
         item = self.currentItem()
@@ -233,10 +284,7 @@ class DolphinTab(QListWidget):
             md.setData(self.DOLPHIN_MIME, name.encode("utf-8"))
             drag = QDrag(self)
             drag.setMimeData(md)
-            pm = item.icon().pixmap(THUMB_SIZE, FIN_CELL_H * 2)
-            if pm.isNull():
-                pm = QPixmap(96, 128)
-                pm.fill(Qt.GlobalColor.lightGray)
+            pm = self._drag_preview(name, dr_only=False)
             drag.setPixmap(pm)
             drag.setHotSpot(QPoint(pm.width() // 2, pm.height() // 2))
             drag.exec(Qt.DropAction.MoveAction)
@@ -247,11 +295,7 @@ class DolphinTab(QListWidget):
         md.setData(self.DR_MIME, name.encode("utf-8"))
         drag = QDrag(self)
         drag.setMimeData(md)
-        pm = item.icon().pixmap(THUMB_SIZE, FIN_CELL_H * 2)
-        pm = pm.copy(0, FIN_CELL_H, THUMB_SIZE, FIN_CELL_H)  # 只取 DR 半格
-        if pm.isNull():
-            pm = QPixmap(96, 64)
-            pm.fill(Qt.GlobalColor.lightGray)
+        pm = self._drag_preview(name, dr_only=True)
         drag.setPixmap(pm)
         drag.setHotSpot(QPoint(pm.width() // 2, pm.height() // 2))
         drag.exec(Qt.DropAction.MoveAction)
@@ -552,7 +596,8 @@ class CandidateList(QListWidget):
         self.setItemDelegate(ThumbOverlayDelegate(self))
         self._loaders = []
         self._items = {}
-        self._imgs = {}  # path -> 已加载的 QImage (重缩放用)
+        self._full_images = {}  # FinID(str) -> 全分辨率 QImage (全量常驻缓存)
+        self._path_by_fid = {}  # FinID(str) -> path, 用于刷新时复用未变化缓存
         self._labels = {}      # FinID -> sim 标签, 由 delegate 叠加
         self._orig_dims = {}   # FinID -> (原图宽, 原图高)
         self._cand_fids = []   # 最近一批候选 (大图查看器浏览集)
@@ -568,57 +613,69 @@ class CandidateList(QListWidget):
                 if str(f) in self._labels}
 
     def show_candidates(self, fids, paths, labels):
-        """(fids, paths, labels): 后台分片加载候选鳍缩略图,
-        'Fin001 sim=0.83' 由 delegate 按 FinID 键叠加在图上。
-        候选图已是 fin 裁剪, 不再叠加鳍框。"""
+        """(fids, paths, labels): 后台并行全量预解码候选鳍图并常驻缓存,
+        'Fin001 sim=0.83' 由 delegate 按 FinID 键叠加在图上 (全分辨率单次绘制)。
+        候选图已是 fin 裁剪, 不再叠加鳍框; 路径未变的候选刷新时直接复用缓存。"""
         self._stop_loaders()
+        old_images = self._full_images
+        old_paths_by_fid = self._path_by_fid
         self.clear()
         self._items = {}
-        self._imgs = {}
+        self._full_images = {}
         self._cand_fids = [str(f) for f in fids]
         self._cand_paths = list(paths)
+        self._path_by_fid = {f: p for f, p in zip(self._cand_fids, self._cand_paths)}
         self._labels = {str(f): labels[p]
                         for f, p in zip(fids, paths) if p in labels}
         self._orig_dims = {}
+        ph_icon = get_placeholder_icon(self)
+        pending_paths = []
         for fid, p in zip(fids, paths):
+            fid_key = str(fid)
             item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, str(fid))
+            item.setData(Qt.ItemDataRole.UserRole, fid_key)
             item.setData(Qt.ItemDataRole.UserRole + 1, p)
             item.setSizeHint(self.gridSize())
+            is_fin = ThumbLoader._is_fin_image(p)
+            if is_fin:
+                item.setIcon(ph_icon)
             self.addItem(item)
             self._items[p] = item
-        if not paths:
-            return
-        try:
-            cache_dir = os.path.join(os.path.commonpath(paths),
-                                     ".doris_thumbs")
-        except ValueError:
-            cache_dir = None
-        n = min(4, os.cpu_count() or 4, len(paths))
-        for k in range(n):
-            loader = ThumbLoader(paths[k::n], cache_dir=cache_dir,
-                                 thumb_size=768)
-            loader.loaded.connect(self._set_thumb)
-            loader.start()
-            self._loaders.append(loader)
+            if is_fin and old_paths_by_fid.get(fid_key) == p \
+                    and fid_key in old_images:
+                img = old_images[fid_key]
+                self._full_images[fid_key] = img
+                self._orig_dims[fid_key] = (img.width(), img.height())
+            else:
+                pending_paths.append(p)
+        if pending_paths:
+            n_workers = min(8, os.cpu_count() or 4, len(pending_paths))
+            for k in range(n_workers):
+                loader = ThumbLoader(pending_paths[k::n_workers],
+                                     cache_dir=None,
+                                     dpr=self.devicePixelRatio())
+                loader.loaded.connect(self._set_thumb)
+                loader.start()
+                self._loaders.append(loader)
 
     def _set_thumb(self, path, img, ow=None, oh=None):
-        self._imgs[path] = img
         item = self._items.get(path)
-        if item is not None:
-            if ow is not None and oh is not None:
-                self._orig_dims[str(item.data(Qt.ItemDataRole.UserRole))] \
-                    = (ow, oh)
-            # QIcon 不会把小的源图放大到 iconSize, 需先手动放大再设入,
-            # 否则 256px 的缩略图在大格子里仍显示为小图
-            sz = self.iconSize()
-            if img.width() < sz.width() or img.height() < sz.height():
-                img = img.scaled(sz, Qt.AspectRatioMode.KeepAspectRatio,
-                                 Qt.TransformationMode.SmoothTransformation)
+        fid_key = str(item.data(Qt.ItemDataRole.UserRole)) if item is not None else None
+        if ThumbLoader._is_fin_image(path):
+            if fid_key is not None:
+                self._full_images[fid_key] = img
+                self._orig_dims[fid_key] = (img.width(), img.height())
+            if item is not None:
+                item.setIcon(get_placeholder_icon(self))
+        elif item is not None:
             item.setIcon(QIcon(QPixmap.fromImage(img)))
 
     def _stop_loaders(self):
         for l in self._loaders:
+            try:
+                l.loaded.disconnect(self._set_thumb)
+            except TypeError:
+                pass
             l.stop()
         for l in self._loaders:
             l.wait()
@@ -628,23 +685,32 @@ class CandidateList(QListWidget):
         """候选鳍图与中间列鳍格等大 (图标尺寸 + 每格尺寸同步更新)。"""
         self.setIconSize(QSize(w - 20, h - 20))
         self.setGridSize(QSize(w, h))
+        ph_icon = get_placeholder_icon(self)
         for i in range(self.count()):
-            self.item(i).setSizeHint(QSize(w, h))
-        # 已加载的图标按新尺寸重缩放 (QIcon 不会自动放大)
-        for p, img in self._imgs.items():
-            if p in self._items:
-                self._set_thumb(p, img)
+            it = self.item(i)
+            it.setSizeHint(QSize(w, h))
+            fid_key = str(it.data(Qt.ItemDataRole.UserRole))
+            if fid_key in self._full_images:
+                it.setIcon(ph_icon)
+        self.viewport().update()
 
     # -- 拖出候选 ------------------------------------------------------------
     def startDrag(self, actions):
         item = self.currentItem()
         if item is None:
             return
+        fid_key = str(item.data(Qt.ItemDataRole.UserRole))
         md = QMimeData()
-        md.setData(self.MIME, str(item.data(Qt.ItemDataRole.UserRole)).encode("utf-8"))
+        md.setData(self.MIME, fid_key.encode("utf-8"))
         drag = QDrag(self)
         drag.setMimeData(md)
-        pm = item.icon().pixmap(self.iconSize())
+        full_img = self._full_images.get(fid_key)
+        if full_img is not None and not full_img.isNull():
+            pm = QPixmap.fromImage(full_img.scaled(
+                self.iconSize(), Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation))
+        else:
+            pm = QPixmap()
         if pm.isNull():
             pm = QPixmap(96, 64)
             pm.fill(Qt.GlobalColor.lightGray)
