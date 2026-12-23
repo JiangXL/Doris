@@ -149,7 +149,8 @@ class DolphinTab(QListWidget):
                 for d in dolphins]
         n = min(8, os.cpu_count() or 4, len(jobs))
         for k in range(n):
-            loader = DolphinLoader(jobs[k::n], cache_dir=cache_dir)
+            loader = DolphinLoader(jobs[k::n], cache_dir=cache_dir,
+                                  dpr=self.devicePixelRatio())
             loader.loaded.connect(self._set_thumb)
             loader.start()
             self._loaders.append(loader)
@@ -377,10 +378,11 @@ class FinSlot(QLabel):
             self._show_empty()
             return
         reader = QImageReader(path)
-        sz = QSize(reader.size())
-        sz.scale(1280, 800, Qt.AspectRatioMode.KeepAspectRatio)
-        reader.setScaledSize(sz)
-        pm = QPixmap.fromImage(reader.read())
+        # 与大图查看器同源: 全分辨率解码, 由 paintEvent 的 SmoothPixmapTransform
+        # 在绘制时缩小 (setScaledSize 会触发 libjpeg DCT 缩放解码丢高频细节,
+        # 且放大查看时封顶尺寸的源图会糊; 鳍图裁剪文件无 EXIF 旋转问题)
+        img = reader.read()
+        pm = QPixmap.fromImage(img)
         if pm.isNull():
             self._show_empty("(load failed)")
             return

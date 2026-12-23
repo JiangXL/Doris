@@ -176,11 +176,13 @@ class ThumbLoader(QThread):
     """加载干净缩略图 (不带框/标签); 框/标签由 delegate 在绘制时叠加。"""
     loaded = pyqtSignal(str, QImage, int, int)  # path, 图, 原图宽, 原图高
 
-    def __init__(self, paths, cache_dir=None, thumb_size=THUMB_SIZE):
+    def __init__(self, paths, cache_dir=None, thumb_size=THUMB_SIZE, dpr=1.0):
         super().__init__()
         self._paths = list(paths)
         self._cache_dir = cache_dir
-        self._thumb_size = thumb_size
+        # 缩略图目标尺寸按设备像素比放大: HiDPI (如 200%) 下网格图标占
+        # THUMB_SIZE×dpr 物理像素, 源图须等比例更大才能 1:1 显示不糊
+        self._thumb_size = max(1, int(round(thumb_size * dpr)))
         self._stop = False
 
     def stop(self):
@@ -236,8 +238,18 @@ class ThumbLoader(QThread):
             sz.transpose()
         # setScaledSize 不保持宽高比, 需按原始尺寸(含 EXIF 旋转)手动算目标尺寸
         sz.scale(self._thumb_size, self._thumb_size, Qt.AspectRatioMode.KeepAspectRatio)
-        reader.setScaledSize(sz) # libjpeg-turbo supports DCT scaled decoding at 1/2, 1/4, 1/8 directly?
-        img = reader.read() # 
+        if self._is_fin_image(p):
+            # 鳍图裁剪: 全分辨率解码 + 平滑缩小 (与大图查看器同源同质量)。
+            # setScaledSize 会触发 libjpeg DCT 缩放解码 (丢高频细节), 同样的
+            # 显示尺寸下比查看器糊; 鳍图相对原图小, 全解码代价可接受。
+            img = reader.read()
+            if not img.isNull() and img.size() != sz:
+                img = img.scaled(sz, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        else:
+            # 原图 (可能 8K+): 走 setScaledSize 快速 DCT 缩放解码
+            reader.setScaledSize(sz)
+            img = reader.read()
         if not img.isNull() and use_cache:
             try:
                 os.makedirs(self._cache_dir, exist_ok=True)
@@ -308,7 +320,11 @@ class DolphinLoader(ThumbLoader):
         return DolphinLoader._SOCIAL_COLORS[idx % len(DolphinLoader._SOCIAL_COLORS)]
 
     def _compose(self, dl, dr):
-        w, cell = THUMB_SIZE, FIN_CELL_H
+        # 合成图尺寸跟随 dpr (self._thumb_size 已按 dpr 放大): HiDPI 下网格
+        # 图标占 THUMB_SIZE×dpr 物理像素, 合成源图等比例放大才能 1:1 显示。
+        # 鳍格保持 18:10 宽高比 (与 FIN_CELL_H 同一比例规则)
+        w = self._thumb_size
+        cell = int(w * 10 / 18)
         out = QImage(w, cell * 2, QImage.Format.Format_RGB32)
         out.fill(QColor(100, 100, 100))
         p = QPainter(out)
@@ -753,7 +769,8 @@ class ImageGrid(QListWidget):
         # 多线程分片加载 (大 JPEG 解码是瓶颈, 并行数倍提速)
         n_workers = min(8, (os.cpu_count() or 4), len(paths))
         for k in range(n_workers):
-            loader = ThumbLoader(paths[k::n_workers], cache_dir=self._cache_dir)
+            loader = ThumbLoader(paths[k::n_workers], cache_dir=self._cache_dir,
+                                 dpr=self.devicePixelRatio())
             loader.loaded.connect(self._set_thumb)
             loader.finished.connect(
                 lambda l=loader: self._on_loader_done(l))
