@@ -34,6 +34,19 @@ def _sid_key(sid):
         return str(sid)
     return str(int(f)) if f.is_integer() else str(f)
 
+
+def _shorten_id(s):
+    """叠加文字用的 ID 缩写: Fin026 -> F26, Dph001 -> D1 (去前缀和前置零)。
+    其它格式 (含未分类 '0') 原样返回。"""
+    s = str(s)
+    m = re.fullmatch(r"Fin(\d+)", s)
+    if m:
+        return "F%d" % int(m.group(1))
+    m = re.fullmatch(r"Dph(\d+)", s)
+    if m:
+        return "D%d" % int(m.group(1))
+    return s
+
 # SIMILARITY/CONNECTION 矩阵的常驻与落盘 dtype: float16 (值域 [0,1],
 # 0/1 精确, 舍入 ~1e-3); 特征矩阵 FIN_DEEPFEATURES 保持 float32
 SIM_DT = np.float16
@@ -206,10 +219,10 @@ class Dataset:
 
     def fin_boxes(self, dolphin_id=False):
         """全图绝对路径 -> [(x0, y0, x1, y1, cls, extra, identity), ...] (stored 像素坐标)
-        extra 为叠加文字 (FinID 'Fin001' / DolphinID 'Dph001' / p=CropConf /
+        extra 为叠加文字 (FinID 缩写 'F1' / DolphinID 缩写 'D1' / p=CropConf /
         c=Clearness, 空格拼接), 都没有时为 None。
         identity 为 FIN_METAINFO 行的唯一编号 (框编辑时直接定位行, 无则为 None)。
-        dolphin_id=True 时只标注 DolphinID ('Dph001', 仅 DL/DR 鳍有),
+        dolphin_id=True 时只标注 DolphinID ('D1', 仅 DL/DR 鳍有),
         且不再标注 p=/c= 和部位文字 (cls 加 '_' 前缀, 只保留框颜色)。"""
         key = ("fin_boxes", dolphin_id)
         if key in self._cache:
@@ -247,16 +260,16 @@ class Dataset:
             if has_dph:  # dolphin_id 模式只标 DolphinID, 不标 FinID
                 cls = "_" + cls
                 dph = t.DolphinID
-                extra_s = (str(dph)
+                extra_s = (_shorten_id(dph)
                            if dph is not None and not pd.isna(dph) else None)
             else:
                 parts = []
                 fid = t.FinID if has_fid else None
                 if fid is not None and not pd.isna(fid):
-                    parts.append(str(fid))
+                    parts.append(_shorten_id(fid))
                 dph = t.DolphinID if has_dph_col else None
                 if dph is not None and not pd.isna(dph):
-                    parts.append(str(dph))
+                    parts.append(_shorten_id(dph))
                 #conf = t.CropConf if has_conf else None
                 #if conf is not None and not pd.isna(conf):
                 #    parts.append("p=%.2f" % float(conf))
