@@ -289,7 +289,9 @@ class MainWindow(QMainWindow):
                        fin_labels=ds.dolphin_fin_labels,
                        orig_resolver=ds.orig_of_fin,
                        photo_boxes=ds.fin_boxes,
-                       photo_labels=ds.photo_shot_labels)
+                       photo_labels=ds.photo_shot_labels,
+                       best_marker=ds.mark_best_fins,
+                       on_moved=self._refresh_tabs)
         self._dolphin_tab = DolphinTab(**viewers)
         self._dolphin_tab.dr_swapped.connect(self._swap_dolphin_dr)
         self._dolphin_tab.dr_dropped_on_empty.connect(

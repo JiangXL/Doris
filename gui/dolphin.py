@@ -27,14 +27,17 @@ from .common import (
 )
 
 
-def _show_fin_viewer(parent, paths, current, labels, labels_provider=None):
+def _show_fin_viewer(parent, paths, current, labels, labels_provider=None,
+                     on_best=None):
     """鳍裁剪图查看器: 组内翻页 + 标签叠加, 从 current 所在位置开始。
-    labels_provider: 无参回调返回最新标签字典, 数据集变化时窗口自动刷新。"""
+    labels_provider: 无参回调返回最新标签字典, 数据集变化时窗口自动刷新。
+    on_best: 大图查看器标记最佳回调 (BestInFin); 给定后出现右键菜单/B 键。"""
     if not paths:
         return
     idx = paths.index(current) if current in paths else 0
     open_image_viewer(open_fin_viewer(paths, idx, parent, labels=labels,
-                                       labels_provider=labels_provider))
+                                       labels_provider=labels_provider,
+                                       on_best=on_best))
 
 
 def _show_orig_viewer(parent, fins, current, orig_resolver, boxes, labels,
@@ -97,7 +100,8 @@ class DolphinTab(QListWidget):
     DOLPHIN_MIME = "application/x-doris-dolphin-cell"
 
     def __init__(self, parent=None, fin_lister=None, fin_labels=None,
-                 orig_resolver=None, photo_boxes=None, photo_labels=None):
+                 orig_resolver=None, photo_boxes=None, photo_labels=None,
+                 best_marker=None, on_moved=None):
         super().__init__(parent)
         cell = FIN_CELL_H
         self._fin_lister = fin_lister     # (DolphinID, DL/DR) -> [fin 路径]
@@ -105,6 +109,8 @@ class DolphinTab(QListWidget):
         self._orig_resolver = orig_resolver   # fin 路径 -> 原图路径
         self._photo_boxes = photo_boxes   # () -> {原图路径 -> 鳍框}
         self._photo_labels = photo_labels # () -> {原图路径 -> 标注}
+        self._best_marker = best_marker   # callable(paths): 标记鳍图为 BestInFin
+        self._on_moved = on_moved         # 改动后的刷新回调 (MainWindow._refresh_tabs)
         self.setViewMode(QListWidget.ViewMode.IconMode)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setIconSize(QSize(THUMB_SIZE, cell * 2))  # 上下两格
@@ -216,7 +222,21 @@ class DolphinTab(QListWidget):
         """双击鳍格: 鳍裁剪图查看器 (该海豚该侧全部鳍 + 标签)。"""
         paths = _side_browse_set(self._fin_lister, name, cls, path)
         _show_fin_viewer(self, paths, path, self._fin_labels(),
-                         labels_provider=self._fin_labels)
+                         labels_provider=self._fin_labels,
+                         on_best=self._full_open_best_cb
+                         if self._best_marker is not None else None)
+
+    def _full_open_best_cb(self, paths):
+        """大图查看器标记最佳回调: 把当前查看的鳍图标为 BestInFin。"""
+        if not paths or self._best_marker is None:
+            return
+        try:
+            changed = self._best_marker(paths)
+        except Exception as e:
+            QMessageBox.warning(self, "标记失败", str(e))
+            return
+        if changed and self._on_moved is not None:
+            self._on_moved(self)
 
     def _open_orig_side(self, name, cls, path):
         """中键鳍格: 原图查看器 (鳍框/标签叠加)。"""
@@ -778,7 +798,7 @@ class MatchPanel(QWidget):
 
     def __init__(self, candidate_provider, parent=None, fin_lister=None,
                  fin_labels=None, orig_resolver=None, photo_boxes=None,
-                 photo_labels=None):
+                 photo_labels=None, best_marker=None, on_moved=None):
         super().__init__(parent)
         # (fid, cls) -> (fids, paths, labels), 由 MainWindow 注入
         self._candidates_of = candidate_provider
@@ -787,6 +807,8 @@ class MatchPanel(QWidget):
         self._orig_resolver = orig_resolver   # fin 路径 -> 原图路径
         self._photo_boxes = photo_boxes   # () -> {原图路径 -> 鳍框}
         self._photo_labels = photo_labels # () -> {原图路径 -> 标注}
+        self._best_marker = best_marker   # callable(paths): 标记鳍图为 BestInFin
+        self._on_moved = on_moved         # 改动后的刷新回调 (MainWindow._refresh_tabs)
         self._dolphins = []
         self._name = None      # 当前选中的海豚名
         self._cand_cls = None  # 候选鳍对应的侧 (当前海豚缺失的那侧)
@@ -878,7 +900,9 @@ class MatchPanel(QWidget):
         """双击候选: 鳍裁剪图查看器 (候选集 + 标签)。"""
         paths = [p for p in self.cand_list.candidate_paths() if p]
         _show_fin_viewer(self, paths, path,
-                         self.cand_list.candidate_label_map())
+                         self.cand_list.candidate_label_map(),
+                         on_best=self._full_open_best_cb
+                         if self._best_marker is not None else None)
 
     def open_candidate_orig(self, path):
         """中键候选: 原图查看器 (鳍框/标签叠加)。"""
@@ -899,7 +923,9 @@ class MatchPanel(QWidget):
                               labels_provider=self._photo_labels)
         else:
             _show_fin_viewer(self, fins, path, self._fin_labels(),
-                             labels_provider=self._fin_labels)
+                             labels_provider=self._fin_labels,
+                             on_best=self._full_open_best_cb
+                             if self._best_marker is not None else None)
 
     def resizeEvent(self, event):
         """候选鳍图与中间列鳍格等大。"""
@@ -919,6 +945,18 @@ class MatchPanel(QWidget):
             self._zoom_reset_all()
         else:
             super().keyPressEvent(event)
+
+    def _full_open_best_cb(self, paths):
+        """大图查看器标记最佳回调: 把当前查看的鳍图标为 BestInFin。"""
+        if not paths or self._best_marker is None:
+            return
+        try:
+            changed = self._best_marker(paths)
+        except Exception as e:
+            QMessageBox.warning(self, "标记失败", str(e))
+            return
+        if changed and self._on_moved is not None:
+            self._on_moved(self)
 
     def show_dolphins(self, dolphins, keep=None):
         """dolphins: [(name, dl_fid, dr_fid, dl_path, dr_path)];
