@@ -54,6 +54,7 @@ class PhotoRenamer:
         self.camera = camera
         self.records = []       # [(dt, idx, name, path, ctime), ...]
         self.mapping = []       # [(old_path, new_path), ...]
+        self._exif_values = {}  # {new_path: 待写入的 Exif.Photo.ImageUniqueID}
         self._read_exif = False  # records 中的 dt 是否来自 EXIF
 
     def scan(self, start_index=1, sort_by="name", progress_callback=None):
@@ -101,6 +102,7 @@ class PhotoRenamer:
     def _build_mapping(self, start_index=1, progress_callback=None):
         """根据已读取并排序的 records 生成 mapping。"""
         self.mapping = []
+        self._exif_values = {}
         total = len(self.records)
         for i, (dt, idx, name, old_path, _ctime) in enumerate(
                 self.records, start_index):
@@ -113,6 +115,9 @@ class PhotoRenamer:
             # 万一冲突, 追加序号
             new_path = self._unique_path(new_path)
             self.mapping.append((old_path, new_path))
+            # 预计算待写入的 EXIF 值 (复用 scan 时已读到的日期, 避免重读 EXIF)
+            self._exif_values[new_path] = "%04d,%s,%s,%s,-,-,-" % (
+                i, self.region or "", date_str, self.group_id or "")
             if progress_callback:
                 progress_callback(i - start_index + 1, total)
         return self
@@ -142,16 +147,18 @@ class PhotoRenamer:
         total = len(self.mapping)
         moved = []
         for i, (old_path, new_path) in enumerate(self.mapping, 1):
+            # 先写 EXIF (写到原路径) 再重命名: 写入失败则保留原名, 下次可直接重试
+            value = self._exif_values.get(new_path)
+            if value is not None and not self._update_exif(old_path, value):
+                continue
             os.rename(old_path, new_path)
             moved.append((old_path, new_path))
-            # 更新 EXIF 数据
-            index = f"{i:04d}"
-            self._update_exif(new_path, index, self.region or "", self.group_id or "")
             if progress_callback:
                 progress_callback(i, total)
         # 映射中的 old_path 已失效, 重新扫描以便再次 rename
         self.mapping = []
         self.records = []
+        self._exif_values = {}
         return [(os.path.basename(o), os.path.basename(n)) for o, n in moved]
 
     # ------------------------------------------------------------------
@@ -181,15 +188,18 @@ class PhotoRenamer:
         if m and not self.group_id:
             self.group_id = m.group(1)
 
-    def _update_exif(self, path, index, region, group_id):
-        """更新 EXIF 数据"""
+    def _update_exif(self, path, value):
+        """写入预计算好的 EXIF Photo.ImageUniqueID 值。
+
+        成功返回 True, 失败返回 False。
+        """
         try:
             with pyexiv2.Image(path) as img:
-                date_str = self._read_datetime(path).strftime("%Y%m%d") if self._read_datetime(path) else self.date or ""
-                uuid_str = f"{index},{region},{date_str},{group_id},-,-,-"
-                img.modify_exif( {'Exif.Photo.ImageUniqueID': uuid_str})
+                img.modify_exif({"Exif.Photo.ImageUniqueID": value})
+            return True
         except Exception as e:
             print(f"Failed to update EXIF for {path}: {e}")
+            return False
 
     @staticmethod
     def _read_datetime(path):
