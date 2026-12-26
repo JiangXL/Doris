@@ -756,6 +756,9 @@ class Dataset:
         if not len(cur):
             self._cache[key] = ([], {})
             return [], {}
+        # 常驻矩阵是零填充的 (cap,cap), cap = n + max(64, n//4) > n;
+        # 取有效 (n,n) 区, 否则整行读取长度 cap 会与 (n,) 数组广播失败
+        sim = sim[:len(df), :len(df)]
         # 每个鳍与当前组最佳鳍的最大相似度 (只比较同 aspect 的行)
         best = np.full(len(df), -1.0)
         cls = df["Aspect"].to_numpy() if "Aspect" in df.columns else None
