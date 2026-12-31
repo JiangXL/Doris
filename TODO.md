@@ -39,7 +39,7 @@
 [x] 根据 NN 排序 DphID
 [] OpenVINO for intel?
 
-[] Reread orignal fin image instead of thumb image in dolphin overview
+[x] Reread orignal fin image instead of thumb image in dolphin overview
 [] 设计 doris_dataset 的成员变量, 构造 fin/dph
 [] configure file
 [] 后台计算过程？
@@ -77,3 +77,13 @@ error check: the finid with different aspect, the multiple same FinID in same ph
 [] preload with pre-defined image size
 [] break the track if there are different FinID
 [] NN label don't update after user update ShotType 
+
+根据光圈和对焦距离，计算景深，计算合焦的相机区域
+
+[]check: merge two FinID which contain fins added by hand without TrackID
+
+[] training: 生成遮挡
+
+更加时间和距离识别 NN
+
+监测不连续点， FinID, Aspect, 
