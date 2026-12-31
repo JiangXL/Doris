@@ -146,7 +146,7 @@ class DatabaseExporter:
                 else:
                     best = ga.iloc[0]
                 self._copy_orig(best["PhotoName"], out_dir)
-        print("Export Low Quality Photos, done")
+        print("Export Best Photos for Each Dolphin, done")
 
     def export_social_structure(self):
         """
