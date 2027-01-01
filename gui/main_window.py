@@ -83,7 +83,9 @@ class MainWindow(QMainWindow):
                     self._dolphin_tab.show_dolphins(self.ds.dolphins(),
                                                     social=social_map)
                 elif cur is self._match_panel:
-                    self._match_panel.show_dolphins(self.ds.dolphins())
+                    self._match_panel.show_dolphins(
+                        self.ds.dolphins(),
+                        keep=self._match_panel.current_name())
                 elif cur is self._dolphin_review_tab:
                     self._rebuild_dolphin_review()
                 cur._needs_refresh = False
@@ -862,7 +864,8 @@ class MainWindow(QMainWindow):
                 if cur is self._dolphin_tab:
                     self._dolphin_tab.show_dolphins(dolphins, social=social_map)
                 elif cur is self._match_panel:
-                    self._match_panel.show_dolphins(dolphins)
+                    self._match_panel.show_dolphins(
+                        dolphins, keep=self._match_panel.current_name())
                 elif cur is self._dolphin_review_tab:
                     self._rebuild_dolphin_review()
                 for w in (self._dolphin_tab, self._match_panel,
