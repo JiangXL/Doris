@@ -513,22 +513,47 @@ class MainWindow(QMainWindow):
 
     def _rename_dolphin_ids(self):
         """Dolphin 页顶栏 Rename ID: 按当前 Overview 顺序重新编号。
-        若 Overview 网格尚无记录, 则按现有 DolphinID 数值顺序重命名。"""
+        若 Overview 网格尚无记录, 则按现有 DolphinID 数值顺序重命名。
+        重命名会改变 DolphinID 名, 当前模式 (Match/Review) 正在查看的海豚
+        按旧名选不中 (会跳到首行); 因此重命名前记录其旧名, 经 rename 映射
+        转为新名, 刷新后在该模式列表里重新定位, 保持选中不丢失。"""
         reply = QMessageBox.question(
             self, "Rename ID",
             "确定把所有 DolphinID 重新编号为 Dph001..DphN 吗?")
         if reply != QMessageBox.StandardButton.Yes:
             return
         order = self._dolphin_tab.current_order()
+        # 重命名前记录当前模式正在查看的海豚 (旧名); Overview 为网格无此概念
+        cur = self._dolphin_stack.currentWidget()
+        old_keep = None
+        if cur is self._match_panel:
+            old_keep = self._match_panel.current_name()
+        elif cur is self._dolphin_review_tab:
+            it = self._dolphin_review_tab.group_list.currentItem()
+            old_keep = it.data(Qt.ItemDataRole.UserRole) if it else None
         try:
             if order:
-                self.ds.apply_dolphin_order(order)
+                mapping = self.ds.apply_dolphin_order(order)
             else:
-                self.ds.rename_dolphin_ids()
+                mapping = self.ds.rename_dolphin_ids()
         except Exception as e:
             QMessageBox.warning(self, "重命名失败", str(e))
             return
+        new_keep = mapping.get(old_keep) if old_keep else None
         self._refresh_tabs()
+        # 把选中项重新定位到重命名后的海豚 (Match 海豚列表 / Review 组列表)
+        if new_keep is None:
+            return
+        if cur is self._match_panel:
+            for i, d in enumerate(self._match_panel._dolphins):
+                if d[0] == new_keep:
+                    self._match_panel.dolphin_list.setCurrentRow(i)
+                    break
+        elif cur is self._dolphin_review_tab:
+            names = list(self._dolphin_review_tab._groups)
+            if new_keep in names:
+                self._dolphin_review_tab.group_list.setCurrentRow(
+                    names.index(new_keep))
 
     def _assign_dolphin_to_fin_id(self, fin_id):
         """Fin ID 页 Review 模式右键菜单: 为指定 FinID 分配 DolphinID。
