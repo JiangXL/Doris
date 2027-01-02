@@ -498,8 +498,12 @@ class Dataset:
     def apply_dolphin_order(self, order):
         """按给定顺序把所有 DolphinID 重新编号为 Dph001..DphN。
 
-        order: DolphinID 列表, 新编号按列表顺序分配。缺少的海豚按
-        self.dolphins() 原顺序补到末尾。写回 FIN_METAINFO.csv 并清空
+        order: DolphinID 列表 (通常来自 Overview 网格的显示顺序)。
+        新编号按列表顺序分配。order 以数据实际存在的名字为准净化:
+        列表里已不存在于数据的名字 (如旧网格的过期条目) 直接丢弃
+        (否则白占编号造成断号); 数据中缺少的新名字按
+        self.dolphins() 顺序补到末尾。最终映射覆盖数据中全部名字,
+        结果必为连续 Dph001..DphN。写回 FIN_METAINFO.csv 并清空
         相关缓存。
         """
         if not order:
@@ -507,15 +511,26 @@ class Dataset:
         df = self.fin_df
         if df.empty or "DolphinID" not in df.columns:
             return {}
-        current = set(str(v) for v in df["DolphinID"].dropna().unique())
-        order = list(order)
-        missing = current - set(order)
-        if missing:
-            for name, *_ in self.dolphins():
-                if name in missing and name not in order:
-                    order.append(name)
-        mapping = {old: "Dph%03d" % (i + 1)
-                   for i, old in enumerate(order)}
+        # 先落实 dolphins(): 未配对鳍可能在此自动获得新 DolphinID
+        # (并写回), 之后数据中的名字集合才是完整且最终的
+        canonical = [name for name, *_ in self.dolphins()]
+        data_names = set(str(v) for v in df["DolphinID"].dropna().unique())
+
+        def _num(n):
+            m = re.match(r"Dph(\d+)$", n)
+            return (0, int(m.group(1))) if m else (1, n)
+
+        # 权威名字表: dolphins() 顺序优先, 数据里其余名字按编号补在末尾
+        canonical = list(dict.fromkeys(canonical + sorted(data_names, key=_num)))
+        # 只保留 order 中真实存在的名字 (去重, 保持相对顺序)
+        kept, seen = [], set()
+        for n in order:
+            n = str(n)
+            if n in data_names and n not in seen:
+                kept.append(n)
+                seen.add(n)
+        kept += [n for n in canonical if n not in seen]
+        mapping = {old: "Dph%03d" % (i + 1) for i, old in enumerate(kept)}
         df["DolphinID"] = df["DolphinID"].map(
             lambda x: mapping.get(str(x), x))
         self._save_csv(df, "FIN_METAINFO.csv")

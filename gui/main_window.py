@@ -429,6 +429,10 @@ class MainWindow(QMainWindow):
             "Mode: %s" % self._dolphin_mode_actions[mode].text())
         self._update_dolphin_count()
         self._btn_reorder_rel.setVisible(mode == "overview")
+        # Rename ID 只在 Overview 提供: 编号顺序以 Overview 网格为准, 而网格
+        # 仅在切回 Overview 时重建; Match/Review 下网格可能过期, 按旧列表
+        # 编号会造成断号 (详见 apply_dolphin_order)
+        self._btn_rename_dph.setVisible(mode == "overview")
         if self._dolphin_clear_cb is not None:
             self._dolphin_clear_cb.setVisible(mode == "review")
         if mode == "review":
@@ -893,10 +897,13 @@ class MainWindow(QMainWindow):
                         dolphins, keep=self._match_panel.current_name())
                 elif cur is self._dolphin_review_tab:
                     self._rebuild_dolphin_review()
+                # 只把真正重建过的那个组件标干净; 隐藏的两个保持脏,
+                # 否则切回 Overview/Review 时 _on_tab_changed 不会重建,
+                # 网格 (含 Rename ID 依赖的显示顺序) 会停留在旧数据
                 for w in (self._dolphin_tab, self._match_panel,
                           self._dolphin_review_tab):
                     if w is not None:
-                        w._needs_refresh = False
+                        w._needs_refresh = (w is not cur)
             else:
                 for w in (self._dolphin_tab, self._match_panel,
                           self._dolphin_review_tab):
